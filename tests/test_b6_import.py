@@ -13,7 +13,18 @@ from rest_framework.test import APIClient
 from audit.models import AuditEvent
 from config.errors import ApiError
 from inventory import imports
-from inventory.models import Brand, ImportBatch, Item, ItemCost, ItemPrice, ItemStatus, StockBalance
+from inventory.catalog import SUBTYPES
+from inventory.models import (
+    Attribute,
+    Brand,
+    Category,
+    ImportBatch,
+    Item,
+    ItemCost,
+    ItemPrice,
+    ItemStatus,
+    StockBalance,
+)
 from roles import constants as c
 from roles.models import UserPermission
 from stock_ledger.models import SourceType, StockMovement
@@ -31,6 +42,20 @@ GOOD = (
 @pytest.fixture(autouse=True)
 def reference_brand(locations: Any) -> None:
     Brand.objects.create(name="HP")
+    # CR1: the CSV columns subtype, model_name, mpn and condition fill category attributes of the same key.
+    for category in Category.objects.all():
+        for order, (key, data_type, options) in enumerate(
+            [
+                ("subtype", "select", SUBTYPES.get(category.name, [])),
+                ("model_name", "text", []),
+                ("mpn", "text", []),
+                ("condition", "select", ["new", "refurbished", "used"]),
+            ]
+        ):
+            Attribute.objects.create(
+                category=category, internal_key=key, name=key, data_type=data_type, options=options,
+                display_order=order,
+            )  # fmt: skip
 
 
 def csv_file(text: str, name: str = "stock.csv") -> SimpleUploadedFile:
@@ -151,9 +176,18 @@ def test_commit_creates_items_cost_balances_ledger_batch_and_audit(
     assert (batch.location_id, batch.row_count, batch.file_name) == (locations["wh"].pk, 2, "stock.csv")
     assert batch.imported_by_id == users["wa"].pk
     laptop, charger = Item.objects.order_by("id")
-    assert laptop.status == ItemStatus.DRAFT and laptop.sku.startswith("SKU-") and laptop.condition == "new"
-    assert laptop.category.name == "Laptop" and charger.condition == "used"
-    assert laptop.subtype is not None and laptop.subtype.name == "Business"
+    assert (
+        laptop.status == ItemStatus.DRAFT
+        and laptop.sku.startswith("SKU-")
+        and laptop.dynamic_attributes["condition"] == "new"
+    )
+    assert laptop.category.name == "Laptop" and charger.dynamic_attributes["condition"] == "used"
+    assert laptop.dynamic_attributes == {
+        "subtype": "Business",
+        "model_name": "250 G9",
+        "mpn": "MPN-1",
+        "condition": "new",
+    }
     assert ItemCost.objects.get(item=laptop).average_cost == Decimal("1200.5000")
     assert ItemCost.objects.get(item=charger).average_cost == Decimal("15.0000")
     assert [(b.item_id, b.on_hand, b.reserved) for b in StockBalance.objects.order_by("item_id")] == [

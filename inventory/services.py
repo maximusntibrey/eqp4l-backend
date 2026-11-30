@@ -22,7 +22,8 @@ from accounts.models import LoginIdSequence, User
 from audit.services import record_event
 from config.errors import ApiError
 from inventory.catalog import KEY_SPECS, FieldDef
-from inventory.models import Brand, Category, Item, ItemPrice, ItemStatus, Subtype
+from inventory.category_services import missing_required, validate_attribute_values
+from inventory.models import Brand, Category, Item, ItemPrice, ItemStatus
 from roles.permissions import require_action
 from roles.services import active_role
 from sales.models import SaleLine
@@ -30,7 +31,7 @@ from stock_ledger.models import StockMovement
 from transfers.models import DispatchLine
 from warehouse.models import GoodsReceiptLine
 
-REQUIRED_ON_CREATE = ("name", "category_id", "subtype_id", "brand_id", "model_name", "mpn", "condition")
+REQUIRED_ON_CREATE = ("name", "category_id", "brand_id")
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 IMAGE_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
 _TEXT_MAX = 200
@@ -63,15 +64,11 @@ def snapshot(item: Item) -> dict[str, Any]:
         "sku": item.sku,
         "name": item.name,
         "category_id": item.category_id,
-        "subtype_id": item.subtype_id,
         "brand_id": item.brand_id,
-        "model_name": item.model_name,
-        "mpn": item.mpn,
         "description": item.description,
-        "condition": item.condition,
-        "grade": item.grade,
         "status": item.status,
         "key_specs": item.key_specs,
+        "dynamic_attributes": item.dynamic_attributes,
         "show_on_website": item.show_on_website,
         "search_keywords": item.search_keywords,
         "selling_price": money(price),
@@ -89,14 +86,8 @@ def search_items(params: dict[str, Any]) -> QuerySet[Item]:
     qs = item_queryset()
     if params.get("q"):
         q = params["q"].strip()
-        qs = qs.filter(
-            Q(name__icontains=q)
-            | Q(sku__icontains=q)
-            | Q(brand__name__icontains=q)
-            | Q(model_name__icontains=q)
-            | Q(mpn__icontains=q)
-        )
-    for field in ("status", "category_id", "brand_id", "condition"):
+        qs = qs.filter(Q(name__icontains=q) | Q(sku__icontains=q) | Q(brand__name__icontains=q))
+    for field in ("status", "category_id", "brand_id"):
         if params.get(field) not in (None, ""):
             qs = qs.filter(**{field: params[field]})
     return qs
@@ -159,24 +150,17 @@ def validate_key_specs(category_name: str, specs: Any) -> dict[str, Any]:
 
 def _clean(data: dict[str, Any], item: Item | None) -> dict[str, Any]:
     """Resolve and check references and key specs; returns the model fields to set."""
-    changes = {k: v for k, v in data.items() if k not in ("selling_price", "key_specs")}
+    changes = {k: v for k, v in data.items() if k not in ("selling_price", "key_specs", "dynamic_attributes")}
     category = item.category if item else None
     if "category_id" in changes:
         category = Category.objects.filter(pk=changes.pop("category_id")).first()
         if category is None:
             raise ApiError(400, "validation_error", "Choose a category.", "category_id")
+        if not category.is_active and (item is None or item.category_id != category.pk):
+            raise ApiError(400, "validation_error", "Choose an active category.", "category_id")
         changes["category"] = category
     if category is None:
         raise ApiError(400, "validation_error", "Choose a category.", "category_id")
-    # An imported or seeded item may have no sub-type: editing it must not force one (PATCH was 400).
-    keep_empty = item is not None and "subtype_id" not in changes and item.subtype_id is None
-    subtype_id = changes.pop("subtype_id", item.subtype_id if item else None)
-    subtype = None if keep_empty else Subtype.objects.filter(pk=subtype_id, category=category).first()
-    if subtype is None and not keep_empty:
-        raise ApiError(
-            400, "validation_error", "Choose a sub-type that belongs to the category.", "subtype_id"
-        )
-    changes["subtype"] = subtype
     if "brand_id" in changes:
         brand = Brand.objects.filter(pk=changes.pop("brand_id")).first()
         if brand is None or (not brand.is_active and (item is None or item.brand_id != brand.pk)):
@@ -184,6 +168,12 @@ def _clean(data: dict[str, Any], item: Item | None) -> dict[str, Any]:
         changes["brand"] = brand
     if "key_specs" in data or item is None or category != item.category:
         changes["key_specs"] = validate_key_specs(category.name, data.get("key_specs", {}))
+    if "dynamic_attributes" in data or item is None or category != item.category:
+        # a category change drops the old values: they belong to another schema
+        same = item is not None and category == item.category
+        changes["dynamic_attributes"] = validate_attribute_values(
+            category, data.get("dynamic_attributes", {}), item.dynamic_attributes if same and item else None
+        )
     if "sku" in changes:
         sku = changes["sku"].strip()
         clash = Item.objects.filter(sku__iexact=sku)
@@ -196,16 +186,16 @@ def _clean(data: dict[str, Any], item: Item | None) -> dict[str, Any]:
 
 
 def duplicate_warnings(item: Item) -> list[dict[str, Any]]:
-    """Near-identical name and model (letters and digits only, any case). Never blocks."""
+    """Near-identical name (letters and digits only, any case). Never blocks."""
 
     def norm(text: str) -> str:
         return re.sub(r"[^a-z0-9]", "", text.lower())
 
-    twins = Item.objects.filter(model_name__iexact=item.model_name).exclude(pk=item.pk)
+    twins = Item.objects.filter(brand=item.brand).exclude(pk=item.pk)
     return [
         {
             "code": "duplicate_name_model",
-            "message": f"{other.sku} has the same name and model.",
+            "message": f"{other.sku} has the same name and brand.",
             "item_id": other.pk,
         }
         for other in twins
@@ -312,6 +302,9 @@ def _require_complete(item: Item) -> None:
     }
     if missing:
         errors["key_specs"] = missing
+    absent = missing_required(item.category, item.dynamic_attributes)
+    if absent:
+        errors["dynamic_attributes"] = absent
     if errors:
         raise ValidationError(errors)
 

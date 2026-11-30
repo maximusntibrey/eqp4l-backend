@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 
 from audit.models import AuditEvent
-from inventory.models import Brand, Category, Item, ItemCost, ItemStatus, Subtype
+from inventory.models import Brand, Category, Item, ItemCost, ItemStatus
 from roles import constants as c
 from roles.models import UserPermission
 from stock_ledger.models import MovementType, SourceType
@@ -36,11 +36,7 @@ def body(brand: Brand, **over: Any) -> dict[str, Any]:
     data: dict[str, Any] = {
         "name": "HP 250 G9 i5 16GB 512GB",
         "category_id": category.pk,
-        "subtype_id": Subtype.objects.filter(category=category).first().pk,  # type: ignore[union-attr]
         "brand_id": brand.pk,
-        "model_name": "250 G9",
-        "mpn": "6S6D1EA",
-        "condition": "new",
         "key_specs": dict(SPECS),
     }
     data.update(over)
@@ -73,16 +69,16 @@ def make_item(client: Any, brand: Brand, **over: Any) -> dict[str, Any]:
 # ---- reference data ----
 
 
-def test_categories_with_subtypes_and_field_definitions_for_everyone(users: dict[str, Any]) -> None:
+def test_categories_with_attributes_and_field_definitions_for_everyone(users: dict[str, Any]) -> None:
     for key in ("sa", "wa", "ba", "fs"):
         cats = client_as(users[key]).get("/api/v1/item-categories/").json()
         assert [x["name"] for x in cats] == ["Laptop", "Laptop Part", "Accessory"]
-        assert all(x["subtypes"] for x in cats)
+        assert all(x["attributes"] == [] and x["is_active"] for x in cats)
     laptop = Category.objects.get(name="Laptop")
     defs = client_as(users["fs"]).get("/api/v1/item-field-definitions/", {"category_id": laptop.pk}).json()
     by_key = {d["key"]: d for d in defs}
     assert by_key["ram_gb"]["in_key_specs"] is True and by_key["ram_gb"]["required"] is True
-    assert by_key["model_name"]["in_key_specs"] is False
+    assert by_key["name"]["in_key_specs"] is False
     assert call(client_as(users["fs"]), "GET", "/api/v1/item-field-definitions/").status_code == 400
     assert (
         call(
@@ -108,7 +104,7 @@ def test_sa_and_wa_create_a_draft_with_a_generated_sku(
     assert created["status"] == "draft" and created["sku"].startswith("SKU-") and len(created["sku"]) == 10
     assert created["average_cost"] is None and created["warnings"] == [] and created["selling_price"] is None
     assert created["key_specs"] == SPECS and created["brand_name"] == "HP" and created["image_url"] is None
-    second = make_item(client_as(users[role]), brand, name="Another", model_name="Other")
+    second = make_item(client_as(users[role]), brand, name="Another")
     assert int(second["sku"][4:]) == int(created["sku"][4:]) + 1
     event = AuditEvent.objects.get(action="item_created", target_ref=created["sku"])
     assert event.actor_id == users[role].pk and event.after_values["status"] == "draft"  # type: ignore[index]
@@ -136,13 +132,11 @@ def test_generated_sku_skips_a_number_an_import_already_took(users: dict[str, An
     sa = client_as(users["sa"])
     first = make_item(sa, brand)
     next_number = int(first["sku"][4:]) + 1
-    make_item(sa, brand, sku=f"SKU-{next_number:06d}", name="Imported", model_name="Imp")
-    assert int(make_item(sa, brand, name="Third", model_name="Th")["sku"][4:]) == next_number + 1
+    make_item(sa, brand, sku=f"SKU-{next_number:06d}", name="Imported")
+    assert int(make_item(sa, brand, name="Third")["sku"][4:]) == next_number + 1
 
 
-@pytest.mark.parametrize(
-    "missing", ["name", "category_id", "subtype_id", "brand_id", "model_name", "mpn", "condition"]
-)
+@pytest.mark.parametrize("missing", ["name", "category_id", "brand_id"])
 def test_missing_required_field_is_a_validation_error(
     users: dict[str, Any], brand: Brand, missing: str
 ) -> None:
@@ -157,10 +151,7 @@ def test_missing_required_field_is_a_validation_error(
     "over, field",
     [
         ({"name": "   "}, "name"),
-        ({"condition": "broken"}, "condition"),
-        ({"grade": "D"}, "grade"),
         ({"category_id": 9999}, "category_id"),
-        ({"subtype_id": 9999}, "subtype_id"),
         ({"brand_id": 9999}, "brand_id"),
         ({"selling_price": "-1.00"}, "selling_price"),
         ({"selling_price": "10.001"}, "selling_price"),
@@ -184,12 +175,6 @@ def test_bad_input_gets_the_standard_error(
     assert Item.objects.count() == 0
 
 
-def test_subtype_must_belong_to_the_category(users: dict[str, Any], brand: Brand) -> None:
-    part = Subtype.objects.filter(category__name="Accessory").first()
-    response = call(client_as(users["sa"]), "POST", ITEMS, body(brand, subtype_id=part.pk))  # type: ignore[union-attr]
-    assert response.status_code == 400 and response.json()["errors"][0]["field"] == "subtype_id"
-
-
 def test_key_specs_decimal_and_empty_values(users: dict[str, Any], brand: Brand) -> None:
     created = make_item(
         client_as(users["sa"]), brand, key_specs={**SPECS, "screen_size_in": 15.6, "colour": "", "os": None}
@@ -206,7 +191,7 @@ def test_deactivated_brand_cannot_be_chosen_for_a_new_item(users: dict[str, Any]
 def test_near_duplicate_name_and_model_is_a_warning_not_a_block(users: dict[str, Any], brand: Brand) -> None:
     sa = client_as(users["sa"])
     first = make_item(sa, brand)
-    second = make_item(sa, brand, name="hp 250-g9 i5 16gb 512gb", model_name="250 g9")
+    second = make_item(sa, brand, name="hp 250-g9 i5 16gb 512gb")
     assert [(w["code"], w["item_id"]) for w in second["warnings"]] == [("duplicate_name_model", first["id"])]
     assert Item.objects.count() == 2
 
@@ -221,7 +206,7 @@ def test_selling_price_needs_super_admin_or_manage_prices(users: dict[str, Any],
     assert Item.objects.count() == 0
     sa_item = make_item(client_as(users["sa"]), brand, selling_price="3500.5")
     assert sa_item["selling_price"] == "3500.50"
-    wa_item = make_item(wa, brand, name="No price", model_name="NP")
+    wa_item = make_item(wa, brand, name="No price")
     assert call(wa, "PATCH", f"{ITEMS}{wa_item['id']}/", {"selling_price": "10.00"}).status_code == 403
     UserPermission.objects.create(user=users["wa"], permission=c.MANAGE_PRICES)
     granted = call(wa, "PATCH", f"{ITEMS}{wa_item['id']}/", {"selling_price": "10.00"})
@@ -252,7 +237,7 @@ def test_same_key_other_body_is_409_idempotency_conflict(users: dict[str, Any], 
 def test_user_b_replaying_user_a_key_never_gets_a_stored_body(users: dict[str, Any], brand: Brand) -> None:
     key = str(uuid.uuid4())
     a = call(client_as(users["sa"]), "POST", ITEMS, body(brand), key=key)
-    b = call(client_as(users["wa"]), "POST", ITEMS, body(brand, name="B item", model_name="B"), key=key)
+    b = call(client_as(users["wa"]), "POST", ITEMS, body(brand, name="B item"), key=key)
     assert a.status_code == b.status_code == 201
     assert b.json()["id"] != a.json()["id"] and b.json()["name"] == "B item"
     assert Item.objects.count() == 2
@@ -292,14 +277,12 @@ def test_list_search_filters_and_pagination(users: dict[str, Any], brand: Brand)
     dell = Brand.objects.create(name="Dell")
     part = Category.objects.get(name="Laptop Part")
     a = make_item(sa, brand)
-    b = make_item(sa, dell, name="Dell Latitude", model_name="5420", mpn="DL5420")
+    b = make_item(sa, dell, name="Dell Latitude")
     make_item(
         sa,
         brand,
         name="Battery",
-        mpn="BAT1",
         category_id=part.pk,
-        subtype_id=Subtype.objects.filter(category=part).first().pk,  # type: ignore[union-attr]
         key_specs={},
     )
     Item.objects.filter(pk=a["id"]).update(status=ItemStatus.ACTIVE)
@@ -310,7 +293,7 @@ def test_list_search_filters_and_pagination(users: dict[str, Any], brand: Brand)
 
     assert len(ids()) == 3
     assert ids(q="dell") == [b["id"]]  # name or brand
-    assert ids(q="DL5420") == [b["id"]] and ids(q=a["sku"]) == [a["id"]] and ids(q="6S6D1EA") == [a["id"]]
+    assert ids(q=a["sku"]) == [a["id"]] and ids(q="latitude") == [b["id"]]
     assert ids(status="active") == [a["id"]] and len(ids(status="draft")) == 2
     assert ids(brand_id=dell.pk) == [b["id"]] and len(ids(category_id=part.pk)) == 1
     page = ba.get(ITEMS, {"page_size": 2}).json()
@@ -334,14 +317,7 @@ def test_edit_audits_before_and_after_and_validates(users: dict[str, Any], brand
     assert call(sa, "PATCH", url, {"key_specs": {"ram_gb": "x"}}).status_code == 400
     assert call(sa, "PATCH", f"{ITEMS}99999/", {"name": "X"}).status_code == 404
     other = Category.objects.get(name="Accessory")
-    moved = call(sa, "PATCH", url, {"category_id": other.pk})  # sub-type no longer matches
-    assert moved.status_code == 400 and moved.json()["errors"][0]["field"] == "subtype_id"
-    ok = call(
-        sa,
-        "PATCH",
-        url,
-        {"category_id": other.pk, "subtype_id": Subtype.objects.filter(category=other).first().pk},  # type: ignore[union-attr]
-    )
+    ok = call(sa, "PATCH", url, {"category_id": other.pk})
     assert (
         ok.status_code == 200 and ok.json()["key_specs"] == {}
     )  # the old category's specs do not carry over
@@ -526,16 +502,9 @@ def test_brand_add_rename_deactivate_reactivate(users: dict[str, Any]) -> None:
     assert AuditEvent.objects.filter(action="brand_updated").count() == 3
 
 
-def test_condition_filter_and_patch_key_specs_replaces_the_object(
-    users: dict[str, Any], brand: Brand
-) -> None:
+def test_patch_key_specs_replaces_the_object(users: dict[str, Any], brand: Brand) -> None:
     wa = client_as(users["wa"])
     new = make_item(wa, brand)
-    used = make_item(wa, brand, name="Used one", model_name="U1", condition="used")
-    for path in (ITEMS, "/api/v1/costed-items/"):
-        ids = [r["id"] for r in wa.get(path, {"condition": "used"}).json()["results"]]
-        assert ids == [used["id"]] and new["id"] not in ids
-        assert wa.get(path, {"condition": "broken"}).status_code == 400
     url = f"{ITEMS}{new['id']}/"
     assert call(wa, "PATCH", url, {"key_specs": {"ram_gb": 8}}).json()["key_specs"] == {
         "ram_gb": 8

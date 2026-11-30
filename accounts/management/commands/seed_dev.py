@@ -21,13 +21,11 @@ from branches.models import Location, LocationKind
 from inventory.models import (
     Brand,
     Category,
-    Condition,
     ImportBatch,
     Item,
     ItemCost,
     ItemPrice,
     ItemStatus,
-    Subtype,
 )
 from roles import constants as c
 from stock_ledger.models import Bucket, MovementType, SourceType
@@ -51,26 +49,24 @@ DEV_USERS = [
 ]
 OPTIONAL_KEYS = {"CW"}
 BRANDS = ["HP", "Dell", "Lenovo", "Logitech"]
-# sku, name, category, brand, condition, price, average cost
+# sku, name, category, brand, price, average cost
 ITEMS = [
-    ("SKU-000001", "HP 250 G9 Laptop", "Laptop", "HP", Condition.NEW, "3500.00", "2800.0000"),
+    ("SKU-000001", "HP 250 G9 Laptop", "Laptop", "HP", "3500.00", "2800.0000"),
     (
         "SKU-000002",
         "Dell Latitude 5420 Laptop",
         "Laptop",
         "Dell",
-        Condition.REFURBISHED,
         "4200.00",
         "3300.0000",
     ),
-    ("SKU-000003", "Lenovo ThinkPad T14 Laptop", "Laptop", "Lenovo", Condition.USED, "3900.00", "3000.0000"),
-    ("SKU-000004", "HP 250 Laptop Battery", "Laptop Part", "HP", Condition.NEW, "250.00", "150.0000"),
+    ("SKU-000003", "Lenovo ThinkPad T14 Laptop", "Laptop", "Lenovo", "3900.00", "3000.0000"),
+    ("SKU-000004", "HP 250 Laptop Battery", "Laptop Part", "HP", "250.00", "150.0000"),
     (
         "SKU-000005",
         "Logitech M185 Wireless Mouse",
         "Accessory",
         "Logitech",
-        Condition.NEW,
         "90.00",
         "55.0000",
     ),
@@ -143,17 +139,13 @@ class Command(BaseCommand):
     def _catalogue(self) -> dict[str, Item]:
         brands = {n: Brand.objects.get_or_create(name=n)[0] for n in BRANDS}
         items: dict[str, Item] = {}
-        for sku, name, category, brand, condition, price, cost in ITEMS:
+        for sku, name, category, brand, price, cost in ITEMS:
             item, created = Item.objects.get_or_create(
                 sku=sku,
                 defaults={
                     "name": name,
                     "category": Category.objects.get(name=category),
-                    "subtype": Subtype.objects.filter(category__name=category).order_by("id").first(),
                     "brand": brands[brand],
-                    "model_name": name,
-                    "mpn": sku,
-                    "condition": condition,
                     "status": ItemStatus.ACTIVE,
                 },
             )

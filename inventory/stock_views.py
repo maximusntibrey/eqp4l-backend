@@ -90,7 +90,6 @@ def _filtered(request: Request, costed: bool) -> QuerySet[StockBalance]:
             Q(item__name__icontains=text)
             | Q(item__sku__icontains=text)
             | Q(item__brand__name__icontains=text)
-            | Q(item__model_name__icontains=text)
         )
     return qs.order_by("location_id", "item_id")
 

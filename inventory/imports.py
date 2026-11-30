@@ -25,7 +25,7 @@ from audit.services import record_event
 from branches.models import Location, LocationKind
 from config.errors import ApiError, flatten
 from inventory import services
-from inventory.models import Brand, Category, Condition, ImportBatch, Item, ItemStatus, StockBalance, Subtype
+from inventory.models import Brand, Category, ImportBatch, Item, ItemStatus, StockBalance
 from roles.permissions import has_action, require_action, require_location
 from roles.services import active_role
 from stock_ledger.models import Bucket, MovementType, SourceType
@@ -36,10 +36,13 @@ EXTRA = "_extra"
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ROWS = 5000
 MAX_QUANTITY = 1_000_000
-ITEM_COLUMNS = ["name", "category", "subtype", "brand", "model_name", "mpn", "condition"]
+ITEM_COLUMNS = ["name", "category", "brand"]
+# CR1: the former fixed item fields are now attributes of the category. These columns stay accepted
+# (optional) and fill the attribute of the same key; a category without that attribute refuses the row.
+ATTRIBUTE_COLUMNS = ["subtype", "model_name", "mpn", "condition", "grade"]
 REQUIRED_COLUMNS = ["opening_quantity", "unit_cost"]
 OPTIONAL_COLUMNS = ["sku", "selling_price", "reorder_level", "bin_label"]
-COLUMNS = ITEM_COLUMNS + REQUIRED_COLUMNS + OPTIONAL_COLUMNS
+COLUMNS = ITEM_COLUMNS + ATTRIBUTE_COLUMNS + REQUIRED_COLUMNS + OPTIONAL_COLUMNS
 MAX_LENGTH = {"sku": 40, "name": 200, "model_name": 120, "mpn": 80, "bin_label": 40}
 MONEY = re.compile(r"^\d{1,10}(\.\d{1,2})?$")
 WHOLE = re.compile(r"^\d{1,7}$")
@@ -121,23 +124,17 @@ def _lookup(row: dict[str, str]) -> dict[str, Any]:
     category = Category.objects.filter(name__iexact=row["category"]).first()
     if category is None:
         raise ApiError(400, "validation_error", "Unknown category.", "category")
-    subtype = Subtype.objects.filter(category=category, name__iexact=row["subtype"]).first()
-    if subtype is None:
-        raise ApiError(400, "validation_error", "Unknown sub-type for that category.", "subtype")
     brand = Brand.objects.filter(name__iexact=row["brand"], is_active=True).first()
     if brand is None:
         raise ApiError(400, "validation_error", "Unknown or inactive brand.", "brand")
-    condition = row["condition"].lower()
-    if condition not in Condition.values:
-        raise ApiError(400, "validation_error", f"Use one of: {', '.join(Condition.values)}.", "condition")
+    attributes = {column: row[column] for column in ATTRIBUTE_COLUMNS if row.get(column)}
+    if "condition" in attributes:
+        attributes["condition"] = attributes["condition"].lower()
     data: dict[str, Any] = {
         "name": row["name"],
         "category_id": category.pk,
-        "subtype_id": subtype.pk,
         "brand_id": brand.pk,
-        "model_name": row["model_name"],
-        "mpn": row["mpn"],
-        "condition": condition,
+        "dynamic_attributes": attributes,
     }
     if row.get("sku"):
         data["sku"] = row["sku"]
@@ -238,7 +235,17 @@ def import_items(
             except ApiError as exc:
                 errors.append({"row": line_no, "field": exc.field, "message": exc.message})
             except ValidationError as exc:
-                errors += [{"row": line_no, **e} for e in flatten(exc.detail)]
+                for e in flatten(exc.detail):
+                    # an attribute error names the CSV column, not the API field `dynamic_attributes.<key>`
+                    field = str(e.get("field") or "")
+                    prefix = "dynamic_attributes."
+                    errors.append(
+                        {
+                            "row": line_no,
+                            **e,
+                            **({"field": field[len(prefix) :]} if field.startswith(prefix) else {}),
+                        }
+                    )
         if errors or dry_run:
             transaction.set_rollback(True)
         else:

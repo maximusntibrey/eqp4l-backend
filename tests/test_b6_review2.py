@@ -12,7 +12,7 @@ from django.db import connection, transaction
 from inventory.models import Brand, Category, Item, ItemCost, ItemPrice, ItemStatus, StockBalance
 from sales.models import SaleLine
 from tests.api import call, client_as
-from tests.test_b6_import import HEADER, nothing_written, send
+from tests.test_b6_import import nothing_written, send
 from tests.test_b6_sales import sell, stock
 
 
@@ -131,8 +131,9 @@ def test_a_repeated_column_name_is_refused(users: dict[str, Any], locations: Any
 
 def test_a_row_with_extra_cells_is_a_row_error(users: dict[str, Any], locations: Any) -> None:
     Brand.objects.create(name="HP")
-    good = ",Cable2,Accessory,Mice,HP,C2,M2,new,1,2.00\n"
-    text = f"{HEADER}\n,Cable,Accessory,Mice,HP,C1,M1,new,1,2.00,oops\n{good}"
+    header = "sku,name,category,brand,opening_quantity,unit_cost"
+    good = ",Cable2,Accessory,HP,1,2.00\n"
+    text = f"{header}\n,Cable,Accessory,HP,1,2.00,oops\n{good}"
     report = send(client_as(users["wa"]), text, dry_run=False).json()
     assert not report["committed"] and [(e["row"]) for e in report["errors"]] == [2]
     assert "extra" in report["errors"][0]["message"].lower()

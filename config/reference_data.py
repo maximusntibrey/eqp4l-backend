@@ -9,8 +9,7 @@ from django.apps import apps
 
 def ensure_reference_data(using: str = "default", **kwargs: Any) -> None:
     from accounts.models import LoginIdSequence
-    from inventory.catalog import SUBTYPES
-    from inventory.models import Category, Subtype
+    from inventory.models import Category
     from roles.constants import ROLE_NAMES
     from roles.models import Role
     from sales.models import PaymentMethod
@@ -21,9 +20,15 @@ def ensure_reference_data(using: str = "default", **kwargs: Any) -> None:
         Role.objects.using(using).get_or_create(code=code, defaults={"name": name})
     for prefix in ("SA", "USR"):
         LoginIdSequence.objects.using(using).get_or_create(prefix=prefix)
-    for name, subtypes in SUBTYPES.items():
-        category, _ = Category.objects.using(using).get_or_create(name=name)
-        for subtype in subtypes:
-            Subtype.objects.using(using).get_or_create(category=category, name=subtype)
+    categories = [
+        ("laptop", "Laptop", 1),
+        ("laptop-part", "Laptop Part", 2),
+        ("accessory", "Accessory", 3),
+    ]
+    for internal_key, name, display_order in categories:
+        Category.objects.using(using).get_or_create(
+            internal_key=internal_key,
+            defaults={"name": name, "display_order": display_order, "is_active": True},
+        )
     for code, name in (("cash", "Cash"), ("mobile_money", "Mobile money"), ("card", "Card")):
         PaymentMethod.objects.using(using).get_or_create(code=code, defaults={"name": name})

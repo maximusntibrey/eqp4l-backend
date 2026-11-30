@@ -87,12 +87,7 @@ GRADES = ["A", "B", "C"]
 
 COMMON_FIELDS = [
     FieldDef("name", "Name", "text", True, group="Identity", in_key_specs=False),
-    FieldDef("subtype_id", "Sub-type", "integer", True, group="Identity", in_key_specs=False),
     FieldDef("brand_id", "Brand", "integer", True, group="Identity", in_key_specs=False),
-    FieldDef("model_name", "Model name", "text", True, group="Identity", in_key_specs=False),
-    FieldDef("mpn", "Manufacturer part number", "text", True, group="Identity", in_key_specs=False),
-    FieldDef("condition", "Condition", "choice", True, CONDITIONS, "Identity", False),
-    FieldDef("grade", "Grade", "choice", False, GRADES, "Identity", False),
     FieldDef("description", "Description", "text", False, group="Details", in_key_specs=False),
     FieldDef("show_on_website", "Show on website", "boolean", False, group="Details", in_key_specs=False),
     FieldDef("search_keywords", "Search keywords", "text", False, group="Details", in_key_specs=False),

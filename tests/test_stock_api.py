@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from inventory.models import Brand, Category, Condition, Item, ItemCost
+from inventory.models import Brand, Category, Item, ItemCost
 from inventory.services import money
 from stock_ledger.models import MovementType, SourceType
 from stock_ledger.services import StockChange, post_stock_changes
@@ -24,16 +24,12 @@ def world(locations: dict[str, Any]) -> dict[str, Any]:
         name="HP Laptop",
         category=category,
         brand=brand,
-        model_name="250",
-        condition=Condition.NEW,
     )
     mouse = Item.objects.create(
         sku="SKU-B",
         name="Logi Mouse",
         category=category,
         brand=brand,
-        model_name="M185",
-        condition=Condition.NEW,
     )
     ItemCost.objects.create(item=laptop, average_cost=Decimal("2800.1250"))
     line = iter(range(1, 100))

@@ -29,7 +29,7 @@ def laptop(locations: Any) -> Item:
         category=Category.objects.get(name="Laptop"),
         brand=Brand.objects.create(name="HP"),
         status=ItemStatus.ACTIVE,
-        model_name="840 G8",
+        dynamic_attributes={"model_name": "840 G8"},
     )
     ItemPrice.objects.create(item=item, selling_price=Decimal("3500.00"))
     return item

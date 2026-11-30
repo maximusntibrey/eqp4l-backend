@@ -179,7 +179,7 @@ REST_FRAMEWORK = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "Payless4Laptops Inventory API",
     "DESCRIPTION": "Inventory & warehouse system. The OpenAPI contract is the frontend's only link.",
-    "VERSION": "0.8.0",
+    "VERSION": "0.9.0",
     "SERVE_INCLUDE_SCHEMA": False,
     "ENUM_NAME_OVERRIDES": {
         "BranchTypeEnum": "branches.models.LocationKind",
@@ -191,9 +191,8 @@ SPECTACULAR_SETTINGS = {
         "ItemStatusEnum": "inventory.models.ItemStatus",
         "ItemStatusTargetEnum": "inventory.serializers.STATUS_TARGETS",
         "MovementTypeEnum": "stock_ledger.models.MovementType",
-        "ConditionEnum": "inventory.models.Condition",
-        "GradeEnum": "inventory.models.Grade",
         "SaleStatusEnum": "sales.models.SaleStatus",
+        "AttributeDataTypeEnum": "inventory.models.AttributeDataType",
         "UserStatusTargetEnum": "accounts.user_views.STATUS_TARGETS",
     },
 }

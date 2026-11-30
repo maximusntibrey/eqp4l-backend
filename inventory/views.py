@@ -2,7 +2,6 @@
 
 from typing import Any, cast
 
-from django.db.models import Prefetch
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
@@ -19,7 +18,7 @@ from config.errors import ApiError
 from config.idempotency import idempotent
 from inventory import services
 from inventory.catalog import definitions_for
-from inventory.models import Brand, Category, Item, Subtype
+from inventory.models import Brand, Category, Item
 from inventory.serializers import (
     BrandSerializer,
     BrandWriteSerializer,
@@ -55,9 +54,7 @@ class CategoryListView(APIView):
         responses={200: CategorySerializer(many=True), 401: ERROR},
     )
     def get(self, request: Request) -> Response:
-        categories = Category.objects.prefetch_related(
-            Prefetch("subtypes", queryset=Subtype.objects.order_by("id"))
-        ).order_by("id")
+        categories = Category.objects.prefetch_related("attributes").order_by("display_order", "id")
         return Response(CategorySerializer(categories, many=True).data)
 
 

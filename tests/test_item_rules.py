@@ -11,7 +11,7 @@ from rest_framework.exceptions import ValidationError
 
 from config.errors import ApiError
 from inventory import services
-from inventory.models import Brand, Category, Item, Subtype
+from inventory.models import Brand, Category, Item
 from tests.test_items_api import body
 
 
@@ -54,7 +54,6 @@ def test_a_lost_unique_race_is_a_409_or_400_not_a_500(
             sku="S1",
             name="N",
             category=Category.objects.get(name="Laptop"),
-            subtype=Subtype.objects.filter(category__name="Laptop").first(),
             brand=brand,
         )
         monkeypatch.setattr(Item, "save", racing)

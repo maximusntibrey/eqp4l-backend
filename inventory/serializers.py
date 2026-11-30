@@ -10,21 +10,62 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.core.files.storage import default_storage
 from rest_framework import serializers
 
-from inventory.models import Brand, Category, Condition, Grade, Item, ItemStatus, StockBalance
+from inventory.models import Attribute, AttributeDataType, Brand, Category, Item, ItemStatus, StockBalance
 from inventory.services import money
 from stock_ledger.models import StockMovement
 
 
-class CategorySerializer(serializers.ModelSerializer[Category]):
-    class SubtypeSerializer(serializers.Serializer[object]):
-        id = serializers.IntegerField()
-        name = serializers.CharField()
+class AttributeSerializer(serializers.ModelSerializer[Attribute]):
+    class Meta:
+        model = Attribute
+        fields = [
+            "id",
+            "internal_key",
+            "name",
+            "data_type",
+            "options",
+            "required",
+            "is_active",
+            "display_order",
+        ]
 
-    subtypes = SubtypeSerializer(many=True)
+
+class CategorySerializer(serializers.ModelSerializer[Category]):
+    attributes = AttributeSerializer(many=True, read_only=True)
 
     class Meta:
         model = Category
-        fields = ["id", "name", "subtypes"]
+        fields = [
+            "id",
+            "internal_key",
+            "name",
+            "is_active",
+            "display_order",
+            "attributes",
+        ]
+
+
+class CategoryWriteSerializer(serializers.Serializer[object]):
+    """Create needs internal_key and name; PATCH sends name and/or is_active (the key is fixed)."""
+
+    internal_key = serializers.CharField(max_length=50, required=False)
+    name = serializers.CharField(max_length=50, required=False)
+    is_active = serializers.BooleanField(required=False)
+
+
+class AttributeWriteSerializer(serializers.Serializer[object]):
+    """Create needs internal_key, name and data_type; PATCH sends name, options, required, is_active."""
+
+    internal_key = serializers.CharField(max_length=50, required=False)
+    name = serializers.CharField(max_length=100, required=False)
+    data_type = serializers.ChoiceField(choices=AttributeDataType.choices, required=False)
+    options = serializers.ListField(child=serializers.CharField(max_length=200), required=False)
+    required = serializers.BooleanField(required=False)  # type: ignore[assignment]
+    is_active = serializers.BooleanField(required=False)
+
+
+class ReorderSerializer(serializers.Serializer[object]):
+    ids = serializers.ListField(child=serializers.IntegerField(min_value=1), allow_empty=False)
 
 
 class BrandSerializer(serializers.ModelSerializer[Brand]):
@@ -50,7 +91,6 @@ class FieldDefinitionSerializer(serializers.Serializer[Any]):
 
 class ItemSerializer(serializers.ModelSerializer[Item]):
     category_id = serializers.IntegerField(read_only=True)
-    subtype_id = serializers.IntegerField(read_only=True)
     brand_id = serializers.IntegerField(read_only=True)
     brand_name = serializers.CharField(source="brand.name", read_only=True)
     image_url = serializers.SerializerMethodField()
@@ -63,17 +103,13 @@ class ItemSerializer(serializers.ModelSerializer[Item]):
             "sku",
             "name",
             "category_id",
-            "subtype_id",
             "brand_id",
             "brand_name",
-            "model_name",
-            "mpn",
             "description",
-            "condition",
-            "grade",
             "unit_of_measure",
             "status",
             "key_specs",
+            "dynamic_attributes",
             "image_url",
             "show_on_website",
             "search_keywords",
@@ -124,14 +160,10 @@ class ItemWriteSerializer(serializers.Serializer[object]):
     sku = serializers.CharField(max_length=40, required=False)
     name = serializers.CharField(max_length=200, required=False)
     category_id = serializers.IntegerField(min_value=1, required=False)
-    subtype_id = serializers.IntegerField(min_value=1, required=False)
     brand_id = serializers.IntegerField(min_value=1, required=False)
-    model_name = serializers.CharField(max_length=120, required=False)
-    mpn = serializers.CharField(max_length=80, required=False)
     description = serializers.CharField(allow_blank=True, required=False)
-    condition = serializers.ChoiceField(choices=Condition.choices, required=False)
-    grade = serializers.ChoiceField(choices=Grade.choices, allow_null=True, required=False)
     key_specs = serializers.DictField(required=False)
+    dynamic_attributes = serializers.DictField(required=False)
     show_on_website = serializers.BooleanField(required=False)
     search_keywords = serializers.CharField(allow_blank=True, required=False)
     selling_price = serializers.DecimalField(
@@ -144,7 +176,6 @@ class ItemQuerySerializer(serializers.Serializer[object]):
     status = serializers.ChoiceField(choices=ItemStatus.choices, required=False)
     category_id = serializers.IntegerField(required=False, min_value=1)
     brand_id = serializers.IntegerField(required=False, min_value=1)
-    condition = serializers.ChoiceField(choices=Condition.choices, required=False)
 
 
 STATUS_TARGETS = ["active", "discontinued"]

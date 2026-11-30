@@ -25,7 +25,7 @@ def test_mvp_happy_path_receipt_dispatch_branch_receive_sale_and_find(
     item = Item.objects.create(
         sku="SKU-HAPPY",
         name="HP Pavilion Happy",
-        model_name="Pavilion",
+        dynamic_attributes={"model_name": "Pavilion"},
         category=category,
         brand=Brand.objects.create(name="HP"),
         status="active",
@@ -92,7 +92,7 @@ def test_permission_isolation_across_workflows(users: dict[str, Any], locations:
     item = Item.objects.create(
         sku="SKU-ISOLATE",
         name="Isolation Laptop",
-        model_name="I1",
+        dynamic_attributes={"model_name": "I1"},
         category=category,
         brand=Brand.objects.create(name="ISO"),
         status="active",

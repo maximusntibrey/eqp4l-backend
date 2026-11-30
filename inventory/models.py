@@ -6,22 +6,53 @@ from django.db import models
 from config.dbutils import choice_check
 
 
+class AttributeDataType(models.TextChoices):
+    TEXT = "text"
+    NUMBER = "number"
+    DECIMAL = "decimal"
+    BOOLEAN = "boolean"
+    SELECT = "select"
+    MULTISELECT = "multiselect"
+
+
 class Category(models.Model):
-    name = models.CharField(max_length=50, unique=True)  # Laptop, Laptop Part, Accessory
+    """Generic category with dynamic attributes. Internal key is slug-like for API use."""
+
+    internal_key = models.CharField(max_length=50, unique=True)  # laptop, laptop-part, accessory
+    name = models.CharField(max_length=50)  # Laptop, Laptop Part, Accessory
+    is_active = models.BooleanField(default=True)  # false = cannot be chosen for new items
+    display_order = models.IntegerField(default=0)
 
     class Meta:
         verbose_name_plural = "categories"
+        ordering = ["display_order", "name"]
 
     def __str__(self) -> str:
         return self.name
 
 
-class Subtype(models.Model):
-    category = models.ForeignKey(Category, on_delete=models.PROTECT, related_name="subtypes")
-    name = models.CharField(max_length=80)
+class Attribute(models.Model):
+    """Dynamic attribute definition per category."""
+
+    category = models.ForeignKey(Category, on_delete=models.CASCADE, related_name="attributes")
+    internal_key = models.CharField(max_length=50)  # e.g., processor, ram, storage
+    name = models.CharField(max_length=100)  # Display name, e.g., "Processor", "RAM"
+    data_type = models.CharField(max_length=20, choices=AttributeDataType.choices)
+    options = models.JSONField(default=list, blank=True)  # List of options for select/multiselect
+    required = models.BooleanField(default=False)  # required to activate an item (same rule as key specs)
+    is_active = models.BooleanField(default=True)  # false = cannot be set on items; stored values are kept
+    display_order = models.IntegerField(default=0)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["category", "name"], name="subtypes_unique_name")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["category", "internal_key"], name="attributes_unique_key_per_category"
+            )
+        ]
+        ordering = ["display_order", "name"]
+
+    def __str__(self) -> str:
+        return f"{self.category.name}: {self.name}"
 
 
 class Brand(models.Model):
@@ -38,36 +69,18 @@ class ItemStatus(models.TextChoices):
     DISCONTINUED = "discontinued"
 
 
-class Condition(models.TextChoices):
-    NEW = "new"
-    REFURBISHED = "refurbished"
-    USED = "used"
-
-
-class Grade(models.TextChoices):
-    A = "A"
-    B = "B"
-    C = "C"
-
-
 class Item(models.Model):
     """One row per SKU (MVP). Cost is NOT here: it lives in ItemCost so BA/FS serializers cannot reach it."""
 
     sku = models.CharField(max_length=40, unique=True)
     name = models.CharField(max_length=200)
     category = models.ForeignKey(Category, on_delete=models.PROTECT, related_name="items")
-    subtype = models.ForeignKey(
-        Subtype, null=True, blank=True, on_delete=models.PROTECT, related_name="items"
-    )
     brand = models.ForeignKey(Brand, on_delete=models.PROTECT, related_name="items")
-    model_name = models.CharField(max_length=120, blank=True)
-    mpn = models.CharField(max_length=80, blank=True)
     description = models.TextField(blank=True)
-    condition = models.CharField(max_length=20, choices=Condition.choices, default=Condition.NEW)
-    grade = models.CharField(max_length=1, choices=Grade.choices, null=True, blank=True)  # noqa: DJ001
     unit_of_measure = models.CharField(max_length=20, default="piece")
     status = models.CharField(max_length=20, choices=ItemStatus.choices, default=ItemStatus.DRAFT)
     key_specs = models.JSONField(default=dict, blank=True)
+    dynamic_attributes = models.JSONField(default=dict, blank=True)  # CR1: dynamic attribute values
     image = models.CharField(max_length=255, blank=True)
     show_on_website = models.BooleanField(default=False)
     search_keywords = models.TextField(blank=True)
@@ -83,8 +96,6 @@ class Item(models.Model):
     class Meta:
         constraints = [
             choice_check("status", ItemStatus, "items_status_valid"),
-            choice_check("condition", Condition, "items_condition_valid"),
-            choice_check("grade", Grade, "items_grade_valid"),
         ]
 
     def __str__(self) -> str:

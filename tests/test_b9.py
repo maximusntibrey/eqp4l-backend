@@ -17,7 +17,7 @@ def test_search_and_product_list_complete_within_two_seconds(
         Item.objects.create(
             sku=f"PERF-{index:04d}",
             name=f"Performance Laptop {index}",
-            model_name=f"P{index}",
+            dynamic_attributes={"model_name": f"P{index}"},
             category=category,
             brand=brand,
             status="active",
