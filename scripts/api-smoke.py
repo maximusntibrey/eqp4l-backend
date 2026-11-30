@@ -177,13 +177,13 @@ def cycles(s: Smoke) -> None:
     shop = first(branches, branch_type="branch", is_active=True)
     if ((me or {}).get("must_pick_branch") or "working_branch.select" in permissions) and shop:
         s.call("PUT", "/api/v1/working-branch/", {"branch_id": shop["id"]})
-    _, categories = s.call("GET", "/api/v1/item-categories/")
+    _, categories = s.call("GET", "/api/v1/categories/")
     _, brands = s.call("GET", "/api/v1/brands/")
     category = categories[0] if isinstance(categories, list) and categories else None
     brand = first(brands)
     if category:
         s.call("GET", f"/api/v1/item-field-definitions/?category_id={category['id']}")
-    if "items.manage" in permissions and category and brand and category.get("subtypes"):
+    if "items.manage" in permissions and category and brand:
         specs = {"processor": "Core i5", "ram_gb": 16, "storage_gb": 512, "storage_type": "NVMe SSD"}
         status, item = s.call(
             "POST",
@@ -191,11 +191,7 @@ def cycles(s: Smoke) -> None:
             {
                 "name": f"Smoke {tag}",
                 "category_id": category["id"],
-                "subtype_id": category["subtypes"][0]["id"],
                 "brand_id": brand["id"],
-                "model_name": f"SMK-{tag}",
-                "mpn": f"SMK{tag}",
-                "condition": "new",
                 "key_specs": specs,
             },
             expect_refusal_ok=False,
@@ -204,7 +200,7 @@ def cycles(s: Smoke) -> None:
             s.call(
                 "PATCH",
                 f"/api/v1/items/{item['id']}/",
-                {"model_name": f"SMK-{tag}-b"},
+                {"description": f"SMK-{tag}-b"},
                 expect_refusal_ok=False,
             )
     if "users.manage" in permissions:
@@ -296,8 +292,8 @@ def cycles(s: Smoke) -> None:
                 expect_refusal_ok=False,
             )
     if "items.import" in permissions and warehouse:
-        header = "sku,name,category,subtype,brand,model_name,mpn,condition,opening_quantity,unit_cost"
-        csv = f"{header}\n,Smoke import {tag},Laptop,Business,HP,SMK{tag},SMKI{tag},new,1,1.00\n".encode()
+        header = "sku,name,category,brand,opening_quantity,unit_cost"
+        csv = f"{header}\n,Smoke import {tag},Laptop,HP,1,1.00\n".encode()
         s.call(
             "POST",
             "/api/v1/item-imports/",

@@ -1,11 +1,12 @@
 openapi: 3.0.3
 info:
   title: Payless4Laptops Inventory API
-  version: 0.8.0
+  version: 0.9.0
   description: |
     Contract-first API for Sprint 1 (B1.3). Published before the code; from B2 onward the
     drf-spectacular generated schema must match this file. Changes need owner approval.
     v0.1.2 (owner-approved 2026-11-24): see the changelog in docs/api/README.md.
+    v0.9.0 (owner-approved 2026-11-30): generic categories and attributes (CR1), see the changelog.
 
     Conventions
     - URLs: `/api/v1/<plural-noun>/`. `/health/` is outside the versioned API.
@@ -47,6 +48,7 @@ tags:
   - name: users
   - name: dashboard
   - name: items
+  - name: categories
   - name: stock
   - name: goods-receipts
   - name: dispatches
@@ -590,17 +592,140 @@ paths:
     get:
       tags: [items]
       operationId: itemCategoriesList
-      summary: Categories with their sub-types
+      deprecated: true
+      summary: 'DEPRECATED (0.9.0): use GET /categories/. Same data in the Category shape (no sub-types)'
+      description: Kept for old clients; removal is announced in a later contract version. It returns the `Category` shape, so `subtypes` is gone (it is now the `subtype` attribute).
       x-permission: any logged-in user (table row 13)
       responses:
         '200':
-          description: Laptop, Laptop Part, Accessory with sub-types.
+          description: Categories in display order, each with its attributes.
           content:
             application/json:
               schema:
                 type: array
-                items: {$ref: '#/components/schemas/ItemCategory'}
+                items: {$ref: '#/components/schemas/Category'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/v1/categories/:
+    get:
+      tags: [categories]
+      operationId: categoriesList
+      summary: All categories (active and inactive) with their attributes, in display order
+      x-permission: any logged-in user (table row 13)
+      responses:
+        '200': {description: Categories., content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Category'}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+    post:
+      tags: [categories]
+      operationId: categoriesCreate
+      summary: Create a category (appended last in the order)
+      x-permission: SA, WA (table row 15)
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CategoryWrite'}}}}
+      responses:
+        '201': {description: Created., content: {application/json: {schema: {$ref: '#/components/schemas/Category'}}}}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {description: 'internal_key or name already in use, or Idempotency-Key reused.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /api/v1/categories/reorder/:
+    post:
+      tags: [categories]
+      operationId: categoriesReorder
+      summary: Set the display order; ids must list every category exactly once
+      x-permission: SA, WA (table row 15)
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Reorder'}}}}
+      responses:
+        '200': {description: Categories in the new order., content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Category'}}}}}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: Idempotency-Key reused with another body., content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /api/v1/categories/{id}/:
+    parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+    get:
+      tags: [categories]
+      operationId: categoriesRead
+      summary: One category with its attributes
+      x-permission: any logged-in user (table row 13)
+      responses:
+        '200': {description: The category., content: {application/json: {schema: {$ref: '#/components/schemas/Category'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    patch:
+      tags: [categories]
+      operationId: categoriesUpdate
+      summary: Rename, deactivate or reactivate (internal_key is fixed; there is no delete)
+      x-permission: SA, WA (table row 15)
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CategoryWrite'}}}}
+      responses:
+        '200': {description: Updated., content: {application/json: {schema: {$ref: '#/components/schemas/Category'}}}}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 'Name already in use, or Idempotency-Key reused.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /api/v1/categories/{id}/attributes/:
+    parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+    get:
+      tags: [categories]
+      operationId: categoryAttributesList
+      summary: Attributes of a category (inactive too), in display order
+      x-permission: any logged-in user (table row 13)
+      responses:
+        '200': {description: Attributes., content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Attribute'}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    post:
+      tags: [categories]
+      operationId: categoryAttributesCreate
+      summary: Add an attribute (appended last)
+      x-permission: SA, WA (table row 15)
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AttributeWrite'}}}}
+      responses:
+        '201': {description: Created., content: {application/json: {schema: {$ref: '#/components/schemas/Attribute'}}}}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 'internal_key already used in this category, or Idempotency-Key reused.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /api/v1/categories/{id}/attributes/reorder/:
+    parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+    post:
+      tags: [categories]
+      operationId: categoryAttributesReorder
+      summary: Set the attribute order; ids must list every attribute of the category exactly once
+      x-permission: SA, WA (table row 15)
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Reorder'}}}}
+      responses:
+        '200': {description: Attributes in the new order., content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Attribute'}}}}}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: Idempotency-Key reused with another body., content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /api/v1/categories/{id}/attributes/{attribute_id}/:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+      - {name: attribute_id, in: path, required: true, schema: {type: integer}}
+    patch:
+      tags: [categories]
+      operationId: categoryAttributesUpdate
+      summary: Rename, change options or required, deactivate or reactivate (internal_key and data_type are fixed)
+      x-permission: SA, WA (table row 15)
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AttributeWrite'}}}}
+      responses:
+        '200': {description: Updated., content: {application/json: {schema: {$ref: '#/components/schemas/Attribute'}}}}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: Idempotency-Key reused with another body., content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   /api/v1/brands/:
     get:
       tags: [items]
@@ -695,11 +820,10 @@ paths:
       parameters:
         - {$ref: '#/components/parameters/Page'}
         - {$ref: '#/components/parameters/PageSize'}
-        - {name: q, in: query, description: 'Match on name, SKU, brand, model or part number.', schema: {type: string}}
+        - {name: q, in: query, description: 'Match on name, SKU or brand name.', schema: {type: string}}
         - {name: status, in: query, schema: {$ref: '#/components/schemas/ItemStatus'}}
         - {name: category_id, in: query, schema: {type: integer}}
         - {name: brand_id, in: query, schema: {type: integer}}
-        - {name: condition, in: query, schema: {type: string, enum: [new, refurbished, used]}}
       responses:
         '200':
           description: Page of items.
@@ -753,11 +877,10 @@ paths:
       parameters:
         - {$ref: '#/components/parameters/Page'}
         - {$ref: '#/components/parameters/PageSize'}
-        - {name: q, in: query, description: 'Match on name, SKU, brand, model or part number.', schema: {type: string}}
+        - {name: q, in: query, description: 'Match on name, SKU or brand name.', schema: {type: string}}
         - {name: status, in: query, schema: {$ref: '#/components/schemas/ItemStatus'}}
         - {name: category_id, in: query, schema: {type: integer}}
         - {name: brand_id, in: query, schema: {type: integer}}
-        - {name: condition, in: query, schema: {type: string, enum: [new, refurbished, used]}}
       responses:
         '200':
           description: Page of items with cost.
@@ -1538,8 +1661,9 @@ paths:
         the file has no errors (all or nothing). Always 200 with a report; `committed` says what happened and
         `errors[].row` is the CSV row (header = row 1). Columns: `opening_quantity` and `unit_cost` (both
         required), `sku` (an existing SKU is reused unchanged; item columns are then ignored), `name`,
-        `category`, `subtype`, `brand`, `model_name`, `mpn`, `condition` (needed for a new SKU, created as
-        Draft), `selling_price` (new items, needs the Manage prices right), `reorder_level`, `bin_label`
+        `category`, `brand` (needed for a new SKU, created as Draft), and the optional attribute columns
+        `subtype`, `model_name`, `mpn`, `condition`, `grade` (each fills the attribute of the same key; a category
+        without that attribute, or a value it does not allow, refuses the row), `selling_price` (new items, needs the Manage prices right), `reorder_level`, `bin_label`
         (warehouse only). The unit cost feeds the average cost before the opening balance is posted as
         `opening_balance` ledger rows. At most 2 MB and 5000 rows.
       x-permission: SA, WA (table rows 19, 20)
@@ -1966,20 +2090,53 @@ components:
               resolved_role: {type: string}
               resolved_at: {type: string, format: date-time}
               is_self_approval: {type: boolean}
-    ItemCategory:
+    AttributeDataType:
+      type: string
+      enum: [text, number, decimal, boolean, select, multiselect]
+    Attribute:
       type: object
-      required: [id, name, subtypes]
+      required: [id, internal_key, name, data_type, options, required, is_active, display_order]
       properties:
         id: {type: integer}
-        name: {type: string, example: Laptop}
-        subtypes:
-          type: array
-          items:
-            type: object
-            required: [id, name]
-            properties:
-              id: {type: integer}
-              name: {type: string}
+        internal_key: {type: string, pattern: '^[a-z][a-z0-9_]{0,49}$'}
+        name: {type: string, maxLength: 100}
+        data_type: {$ref: '#/components/schemas/AttributeDataType'}
+        options: {type: array, items: {type: string, maxLength: 200}, description: 'Only for select and multiselect.'}
+        required: {type: boolean, description: 'Needed to activate an item of the category (drafts may omit it).'}
+        is_active: {type: boolean, description: 'false: cannot be set on items; stored values are kept.'}
+        display_order: {type: integer}
+    AttributeWrite:
+      type: object
+      description: Create needs internal_key, name and data_type. PATCH accepts name, options, required, is_active; sending internal_key or data_type on PATCH is 400.
+      properties:
+        internal_key: {type: string}
+        name: {type: string, maxLength: 100}
+        data_type: {$ref: '#/components/schemas/AttributeDataType'}
+        options: {type: array, items: {type: string, maxLength: 200}}
+        required: {type: boolean}
+        is_active: {type: boolean}
+    Category:
+      type: object
+      required: [id, internal_key, name, is_active, display_order, attributes]
+      properties:
+        id: {type: integer}
+        internal_key: {type: string, pattern: '^[a-z][a-z0-9-]{0,49}$'}
+        name: {type: string, maxLength: 50}
+        is_active: {type: boolean, description: 'false: cannot be chosen for new items; existing items keep it.'}
+        display_order: {type: integer}
+        attributes: {type: array, items: {$ref: '#/components/schemas/Attribute'}}
+    CategoryWrite:
+      type: object
+      description: Create needs internal_key and name. PATCH accepts name and is_active; sending internal_key on PATCH is 400.
+      properties:
+        internal_key: {type: string}
+        name: {type: string, maxLength: 50}
+        is_active: {type: boolean}
+    Reorder:
+      type: object
+      required: [ids]
+      properties:
+        ids: {type: array, minItems: 1, items: {type: integer, minimum: 1}}
     Brand:
       type: object
       required: [id, name, is_active]
@@ -2006,25 +2163,31 @@ components:
           items: {type: string}
         group: {type: string, nullable: true, description: Form section (for example Memory).}
         in_key_specs: {type: boolean, description: 'True if stored inside `key_specs`, false if a common item field.'}
+    DynamicAttributes:
+      type: object
+      additionalProperties: true
+      description: |
+        Values of the category's attributes, keyed by attribute `internal_key`. Only active attributes of the item's
+        category may be set. Values by `data_type`: text string (max 200); number integer; decimal exact string;
+        boolean; select one of the options; multiselect a non-empty list of distinct options. Empty values are
+        dropped. An unknown or deactivated key is 400 `validation_error` on `dynamic_attributes.<key>`. On PATCH the
+        object REPLACES the stored one. `POST /items/{id}/status/` to `active` is 400 when a required attribute is
+        missing (`dynamic_attributes.<key>`).
     Item:
       type: object
-      required: [id, sku, name, category_id, subtype_id, brand_id, model_name, mpn, condition, unit_of_measure, status, key_specs, show_on_website]
+      required: [id, sku, name, category_id, brand_id, unit_of_measure, status, key_specs, dynamic_attributes, show_on_website]
       properties:
         id: {type: integer}
         sku: {type: string, example: SKU-000001}
         name: {type: string}
         category_id: {type: integer}
-        subtype_id: {type: integer, nullable: true, description: "Null for an item created by the CSV import without a subtype (v0.8.0)."}
         brand_id: {type: integer}
         brand_name: {type: string, readOnly: true}
-        model_name: {type: string}
-        mpn: {type: string}
         description: {type: string}
-        condition: {type: string, enum: [new, refurbished, used]}
-        grade: {type: string, enum: [A, B, C], nullable: true}
         unit_of_measure: {type: string, enum: [piece]}
         status: {$ref: '#/components/schemas/ItemStatus'}
         key_specs: {type: object, additionalProperties: true, description: Validated against the category field definitions.}
+        dynamic_attributes: {$ref: '#/components/schemas/DynamicAttributes'}
         image_url: {type: string, nullable: true}
         show_on_website: {type: boolean}
         search_keywords: {type: string}
@@ -2044,19 +2207,15 @@ components:
               description: Null until the first goods receipt.
     ItemWrite:
       type: object
-      description: Required on create - name, category_id, subtype_id, brand_id, model_name, mpn, condition. All optional on PATCH.
+      description: Required on create - name, category_id, brand_id. All optional on PATCH. Changing `category_id` clears `dynamic_attributes`.
       properties:
         sku: {type: string, description: Optional on create (an imported SKU is kept unchanged). Rejected on PATCH once used.}
         name: {type: string, maxLength: 200}
         category_id: {type: integer}
-        subtype_id: {type: integer}
         brand_id: {type: integer}
-        model_name: {type: string}
-        mpn: {type: string}
         description: {type: string}
-        condition: {type: string, enum: [new, refurbished, used]}
-        grade: {type: string, enum: [A, B, C], nullable: true}
         key_specs: {type: object, additionalProperties: true, description: On PATCH this replaces the whole object (not merged).}
+        dynamic_attributes: {$ref: '#/components/schemas/DynamicAttributes'}
         show_on_website: {type: boolean}
         search_keywords: {type: string}
         selling_price: {allOf: [{$ref: '#/components/schemas/Money'}], description: Only SA or a Manage prices holder may send it; anyone else gets 403 (OQ-21).}

@@ -19,7 +19,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from PIL import Image
 from rest_framework.test import APIClient
 
-from inventory.models import Brand, Category, Item, ItemPrice, ItemStatus
+from inventory.models import Attribute, Brand, Category, Item, ItemPrice, ItemStatus
 from tests.api import client_as
 from tests.test_b6_sales import stock
 from tests.test_items_api import body as item_body
@@ -45,8 +45,8 @@ def png() -> SimpleUploadedFile:
 
 
 def csv_upload(w: dict[str, Any]) -> dict[str, Any]:
-    header = "sku,name,category,subtype,brand,model_name,mpn,condition,opening_quantity,unit_cost"
-    text = f"{header}\n,Matrix Laptop,Laptop,Business,HP,M1,MPN-M1,new,3,100.00\n"
+    header = "sku,name,category,brand,opening_quantity,unit_cost"
+    text = f"{header}\n,Matrix Laptop,Laptop,HP,3,100.00\n"
     return {"file": SimpleUploadedFile("s.csv", text.encode()), "dry_run": "true", "location_id": w["wh"].pk}
 
 
@@ -54,6 +54,17 @@ def _inactive_branch(w: dict[str, Any]) -> str:
     """Activate needs an inactive branch."""
     type(w["b"]).objects.filter(pk=w["b"].pk).update(is_active=False)
     return f"/api/v1/branches/{w['b'].pk}/activate/"
+
+
+def _attribute(w: dict[str, Any]) -> Attribute:
+    category = Category.objects.get(name="Laptop")
+    return Attribute.objects.get_or_create(
+        category=category, internal_key="matrix_text", defaults={"name": "Matrix", "data_type": "text"}
+    )[0]
+
+
+def _category_ids() -> list[int]:
+    return list(Category.objects.order_by("display_order", "id").values_list("pk", flat=True))
 
 
 # (method, path template) -> (roles that may do it, builder(w, role) -> (url, body, format))
@@ -148,6 +159,51 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
     ),
     ("GET", "/api/v1/dashboard/"): ({SA, WA, BA}, lambda w, r: ("/api/v1/dashboard/", None, "json")),
     ("GET", "/api/v1/item-categories/"): (EVERYONE, lambda w, r: ("/api/v1/item-categories/", None, "json")),
+    ("GET", "/api/v1/categories/"): (EVERYONE, lambda w, r: ("/api/v1/categories/", None, "json")),
+    ("POST", "/api/v1/categories/"): (
+        {SA, WA},
+        lambda w, r: ("/api/v1/categories/", {"internal_key": "tablet", "name": "Tablet"}, "json"),
+    ),
+    ("POST", "/api/v1/categories/reorder/"): (
+        {SA, WA},
+        lambda w, r: ("/api/v1/categories/reorder/", {"ids": _category_ids()[::-1]}, "json"),
+    ),
+    ("GET", "/api/v1/categories/{id}/"): (
+        EVERYONE,
+        lambda w, r: (f"/api/v1/categories/{w['item'].category_id}/", None, "json"),
+    ),
+    ("PATCH", "/api/v1/categories/{id}/"): (
+        {SA, WA},
+        lambda w, r: (f"/api/v1/categories/{w['item'].category_id}/", {"name": "Laptops"}, "json"),
+    ),
+    ("GET", "/api/v1/categories/{id}/attributes/"): (
+        EVERYONE,
+        lambda w, r: (f"/api/v1/categories/{w['item'].category_id}/attributes/", None, "json"),
+    ),
+    ("POST", "/api/v1/categories/{id}/attributes/"): (
+        {SA, WA},
+        lambda w, r: (
+            f"/api/v1/categories/{w['item'].category_id}/attributes/",
+            {"internal_key": "ram", "name": "RAM", "data_type": "text"},
+            "json",
+        ),
+    ),
+    ("POST", "/api/v1/categories/{id}/attributes/reorder/"): (
+        {SA, WA},
+        lambda w, r: (
+            f"/api/v1/categories/{w['item'].category_id}/attributes/reorder/",
+            {"ids": [_attribute(w).pk]},
+            "json",
+        ),
+    ),
+    ("PATCH", "/api/v1/categories/{id}/attributes/{attribute_id}/"): (
+        {SA, WA},
+        lambda w, r: (
+            f"/api/v1/categories/{w['item'].category_id}/attributes/{_attribute(w).pk}/",
+            {"name": "Renamed"},
+            "json",
+        ),
+    ),
     ("GET", "/api/v1/brands/"): (EVERYONE, lambda w, r: ("/api/v1/brands/", None, "json")),
     ("POST", "/api/v1/brands/"): ({SA, WA}, lambda w, r: ("/api/v1/brands/", {"name": "Acer"}, "json")),
     ("PATCH", "/api/v1/brands/{id}/"): (

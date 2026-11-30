@@ -57,7 +57,10 @@ def test_generated_schema_matches_the_contract_for_every_b4_operation(tmp_path: 
             if code in ref["responses"] and "content" in ref["responses"][code]:
                 ref_schema = first_schema(ref["responses"][code]["content"])
                 gen_schema = first_schema(gen["responses"][code]["content"])
-                assert props(generated, gen_schema) == props(contract, ref_schema), (key, code)
+                assert props(generated, gen_schema) == props(contract, ref_schema), (
+                    key,
+                    code,
+                )
         if "requestBody" in ref:
             ref_body = first_schema(ref["requestBody"]["content"])
             gen_body = first_schema(gen["requestBody"]["content"])
