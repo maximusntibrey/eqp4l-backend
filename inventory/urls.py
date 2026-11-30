@@ -1,9 +1,27 @@
 from django.urls import path
 
-from inventory import import_views, stock_views, views
+from inventory import category_views, import_views, stock_views, views
 
 urlpatterns = [
     path("item-categories/", views.CategoryListView.as_view(), name="item-categories"),
+    path("categories/", category_views.CategoryManageListView.as_view(), name="categories"),
+    path("categories/reorder/", category_views.CategoryReorderView.as_view(), name="categories-reorder"),
+    path("categories/<int:id>/", category_views.CategoryManageDetailView.as_view(), name="category-detail"),
+    path(
+        "categories/<int:id>/attributes/",
+        category_views.AttributeListCreateView.as_view(),
+        name="category-attributes",
+    ),
+    path(
+        "categories/<int:id>/attributes/reorder/",
+        category_views.AttributeReorderView.as_view(),
+        name="category-attributes-reorder",
+    ),
+    path(
+        "categories/<int:id>/attributes/<int:attribute_id>/",
+        category_views.AttributeDetailView.as_view(),
+        name="category-attribute-detail",
+    ),
     path("brands/", views.BrandListCreateView.as_view(), name="brands"),
     path("brands/<int:id>/", views.BrandDetailView.as_view(), name="brand-detail"),
     path("item-field-definitions/", views.FieldDefinitionListView.as_view(), name="item-field-definitions"),

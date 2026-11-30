@@ -64,7 +64,7 @@ def _json_default(value: Any) -> str:
 
 def idempotent(
     request: Request,
-    work: Callable[[], tuple[int, dict[str, Any]]],
+    work: Callable[[], tuple[int, Any]],
     *,
     secrets: Callable[[], dict[str, Any]] | None = None,
 ) -> Response:
@@ -86,11 +86,16 @@ def idempotent(
                     "idempotency_conflict",
                     "This Idempotency-Key was already used for a different request.",
                 )
-            status, body = row.response_status or 200, dict(row.response_body or {})
+            stored = row.response_body
+            # a stored answer may be an object or a list (reorder endpoints answer with a list)
+            status, body = (
+                row.response_status or 200,
+                (stored if isinstance(stored, list) else dict(stored or {})),
+            )
         else:
             status, body = work()
             row.response_status, row.response_body = status, body
             row.save(update_fields=["response_status", "response_body"])
-    if secrets is not None:
+    if secrets is not None and isinstance(body, dict):
         body = {**body, **secrets()}
     return Response(body, status=status)
