@@ -19,7 +19,8 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from PIL import Image
 from rest_framework.test import APIClient
 
-from inventory.models import Attribute, Brand, Category, Item, ItemPrice, ItemStatus
+from inventory.models import Attribute, BranchPrice, Brand, Category, Item, ItemPrice, ItemStatus
+from tests import factories
 from tests.api import client_as
 from tests.test_b6_sales import stock
 from tests.test_items_api import body as item_body
@@ -57,7 +58,7 @@ def _inactive_branch(w: dict[str, Any]) -> str:
 
 
 def _attribute(w: dict[str, Any]) -> Attribute:
-    category = Category.objects.get(name="Laptop")
+    category = factories.category("Laptop")
     return Attribute.objects.get_or_create(
         category=category, internal_key="matrix_text", defaults={"name": "Matrix", "data_type": "text"}
     )[0]
@@ -65,6 +66,21 @@ def _attribute(w: dict[str, Any]) -> Attribute:
 
 def _category_ids() -> list[int]:
     return list(Category.objects.order_by("display_order", "id").values_list("pk", flat=True))
+
+
+def _own_notification(w: dict[str, Any], role: str) -> str:
+    """A notification addressed to the calling role's user (an unread one to mark read)."""
+    from notifications.services import notify
+
+    row = notify("matrix_probe", recipient=w["users"][role], payload={"n": 1})[0]
+    return f"/api/v1/notifications/{row.pk}/read/"
+
+
+def _override_url(w: dict[str, Any]) -> str:
+    """Delete needs an existing branch override."""
+    fields = {"min_price": "5.00", "max_price": "9.00", "reason": "Matrix"}
+    BranchPrice.objects.get_or_create(item=w["item"], location=w["a"], defaults=fields)
+    return f"/api/v1/items/{w['item'].pk}/price-overrides/{w['a'].pk}/"
 
 
 # (method, path template) -> (roles that may do it, builder(w, role) -> (url, body, format))
@@ -241,6 +257,22 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         EVERYONE,
         lambda w, r: (f"/api/v1/items/{w['item'].pk}/branch-availability/", None, "json"),
     ),
+    ("GET", "/api/v1/items/{id}/price-overrides/"): (
+        {SA, WA},
+        lambda w, r: (f"/api/v1/items/{w['item'].pk}/price-overrides/", None, "json"),
+    ),
+    ("PUT", "/api/v1/items/{id}/price-overrides/"): (
+        {SA, WA},
+        lambda w, r: (
+            f"/api/v1/items/{w['item'].pk}/price-overrides/",
+            {"branch_ids": [w["a"].pk], "min_price": "5.00", "max_price": "9.00", "reason": "Matrix"},
+            "json",
+        ),
+    ),
+    ("DELETE", "/api/v1/items/{id}/price-overrides/{branch_id}/"): (
+        {SA, WA},
+        lambda w, r: (_override_url(w), None, "json"),
+    ),
     ("GET", "/api/v1/stock/"): (EVERYONE, lambda w, r: ("/api/v1/stock/", None, "json")),
     ("GET", "/api/v1/stock/movements/"): (EVERYONE, lambda w, r: ("/api/v1/stock/movements/", None, "json")),
     ("GET", "/api/v1/costed-stock/"): ({SA, WA}, lambda w, r: ("/api/v1/costed-stock/", None, "json")),
@@ -249,7 +281,7 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         lambda w, r: ("/api/v1/goods-receipts/", None, "json"),
     ),
     ("POST", "/api/v1/goods-receipts/"): (
-        {SA, WA},
+        {SA, WA, CW},  # M7: central_warehouse acts in every warehouse (D10)
         lambda w, r: (
             "/api/v1/goods-receipts/",
             {
@@ -264,9 +296,12 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         {SA, WA, CW},
         lambda w, r: (f"/api/v1/goods-receipts/{w['grn']}/", None, "json"),
     ),
-    ("GET", "/api/v1/dispatches/"): (EVERYONE, lambda w, r: ("/api/v1/dispatches/", None, "json")),
+    ("GET", "/api/v1/dispatches/"): (  # M6: Front Staff have no dispatch reads
+        {SA, WA, BA, CW},
+        lambda w, r: ("/api/v1/dispatches/", None, "json"),
+    ),
     ("POST", "/api/v1/dispatches/"): (
-        {SA, WA},
+        {SA, WA, CW},  # M9
         lambda w, r: (
             "/api/v1/dispatches/",
             {
@@ -282,11 +317,11 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         lambda w, r: ("/api/v1/dispatches/waiting/", {"branch_id": w["a"].pk} if r == SA else None, "json"),
     ),
     ("GET", "/api/v1/dispatches/{id}/"): (
-        EVERYONE,
+        {SA, WA, BA, CW},
         lambda w, r: (f"/api/v1/dispatches/{w['d1']}/", None, "json"),
     ),
     ("POST", "/api/v1/dispatches/{id}/receive/"): (
-        {SA, BA},  # FS only holds this with the Receive stock grant (own test)
+        {SA, BA},  # M11: the Front Staff grant is retired (own test)
         lambda w, r: (
             f"/api/v1/dispatches/{w['d1']}/receive/",
             {
@@ -309,6 +344,15 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
     ("GET", "/api/v1/activity-log/export/"): (
         {SA, WA, BA},
         lambda w, r: ("/api/v1/activity-log/export/", None, "json"),
+    ),
+    ("GET", "/api/v1/notifications/"): (EVERYONE, lambda w, r: ("/api/v1/notifications/", None, "json")),
+    ("POST", "/api/v1/notifications/read-all/"): (
+        EVERYONE,
+        lambda w, r: ("/api/v1/notifications/read-all/", {}, "json"),
+    ),
+    ("POST", "/api/v1/notifications/{id}/read/"): (
+        EVERYONE,
+        lambda w, r: (_own_notification(w, r), {}, "json"),
     ),
     ("GET", "/api/v1/sales/"): ({SA, BA, FS}, lambda w, r: ("/api/v1/sales/", None, "json")),
     ("POST", "/api/v1/sales/"): (
@@ -357,11 +401,11 @@ def w(users: dict[str, Any], locations: dict[str, Any], make_user: Callable[...,
     item = Item.objects.create(
         sku="SKU-MX",
         name="Matrix item",
-        category=Category.objects.get(name="Laptop"),
+        category=factories.category("Laptop"),
         brand=brand,
         status=ItemStatus.ACTIVE,
     )
-    ItemPrice.objects.create(item=item, selling_price=Decimal("3500.00"))
+    ItemPrice.objects.create(item=item, min_price=Decimal("3500.00"), max_price=Decimal("3500.00"))
     wh, a = locations["wh"], locations["a"]
     sa = client_as(users["sa"])
     assert (
@@ -524,7 +568,8 @@ def test_cors_preflight_for_every_write_path(op: tuple[str, str], spec: Any, set
     assert op[0] in response["Access-Control-Allow-Methods"]
 
 
-def test_front_staff_with_the_receive_stock_grant_can_receive(w: dict[str, Any]) -> None:
+def test_front_staff_with_the_receive_stock_grant_still_cannot_receive(w: dict[str, Any]) -> None:
+    """CR2 (D12, M11): the per-person grant is retired; Front Staff cannot approve or reject a receipt."""
     from roles.models import UserPermission
 
     UserPermission.objects.create(
@@ -532,7 +577,7 @@ def test_front_staff_with_the_receive_stock_grant_can_receive(w: dict[str, Any])
     )
     client = client_for("fs", w)
     built = OPS[("POST", "/api/v1/dispatches/{id}/receive/")][1](w, "fs")
-    assert send(client, "POST", built).status_code == 200
+    assert send(client, "POST", built).status_code == 403
 
 
 # ---- real responses against the published schemas (seed data included: nulls, empty lists) ----------

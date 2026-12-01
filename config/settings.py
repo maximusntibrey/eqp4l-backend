@@ -46,6 +46,7 @@ INSTALLED_APPS = [
     "transfers",
     "sales",
     "audit",
+    "notifications",
 ]
 
 AUTH_USER_MODEL = "accounts.User"

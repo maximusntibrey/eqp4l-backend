@@ -140,7 +140,9 @@ class GoodsReceiptListCreateView(generics.GenericAPIView[GoodsReceipt]):
             receipt = services.create_receipt(
                 request._request, cast(User, request.user), data.validated_data, operation_id
             )
-            return 201, dict(GoodsReceiptSerializer(_queryset().get(pk=receipt.pk)).data)
+            # the request context hides the unit cost from a writer without items.view_cost (central)
+            shown = GoodsReceiptSerializer(_queryset().get(pk=receipt.pk), context={"request": request})
+            return 201, dict(shown.data)
 
         return idempotent(request, work)
 

@@ -16,6 +16,7 @@ from accounts.models import User
 from audit.services import record_event
 from branches.models import Location, LocationKind
 from config.errors import ApiError
+from notifications.services import notify_safe
 from roles import constants as c
 from roles.permissions import can_act_in, require_action, require_location, working_location_id
 from roles.services import active_role
@@ -229,7 +230,34 @@ def receive_dispatch(
             },
             operation_id=operation_id,
         )
+        _notify_sender(dispatch, status, note, decided)
     return dispatch
+
+
+def _notify_sender(
+    dispatch: Dispatch, status: str, note: str, decided: dict[int, tuple[int, int, int, str]]
+) -> None:
+    """Tell the sending warehouse's admins about a rejection or a shortfall (B12.10). Never fatal."""
+    shortfall = sum(ln.qty_sent - decided[ln.pk][1] for ln in dispatch.lines.all())
+    if status == DispatchStatus.REJECTED:
+        kind = "dispatch_rejected"
+    elif shortfall:
+        kind = "dispatch_shortfall"
+    else:
+        return
+    notify_safe(
+        kind,
+        role=c.WAREHOUSE_ADMIN,
+        location=dispatch.origin_location,
+        payload={
+            "dispatch_id": dispatch.pk,
+            "reference": dispatch.reference,
+            "destination": dispatch.destination_location.name,
+            "shortfall": shortfall,
+            "reason": note,
+        },
+        dedupe_key=f"{kind}:{dispatch.pk}",
+    )
 
 
 # A deactivated location keeps its shortfalls resolvable: stranded reserved stock must be cleanable (FIX-49).

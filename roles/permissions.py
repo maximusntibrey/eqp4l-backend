@@ -2,6 +2,9 @@
 
 `ROLE_ACTIONS` is the table's MVP matrix reduced to the contract's ActionPermission codes.
 Branch rules (section 2) are checked by `can_act_in` / `require_location`.
+
+B12.1: the CR2 matrix (PERMISSION_TABLE.md section A, rows M1 to M24) is encoded here; `central_warehouse` is
+the Super-Admin-level role over every warehouse (D10).
 """
 
 from typing import Any
@@ -11,7 +14,7 @@ from rest_framework.request import Request
 
 from accounts.models import User
 from accounts.permissions import IsActiveAccount, PasswordChangeNotRequired
-from branches.models import Location
+from branches.models import Location, LocationKind
 from config.errors import ApiError
 from roles import constants as c
 from roles.models import UserPermission
@@ -43,6 +46,18 @@ ACTIONS = [
     "shortfalls.resolve",  # rows 33-35 (v0.5.0): view and resolve dispatch shortfalls, SA, WA, BA
     "design_system.view",  # row 50 (v0.7.0): frontend /design-system showcase, SA only
     "goods_receipts.view",  # row 27 (v0.8.0): list and read receipts; SA, WA (own warehouse), central (all)
+    # CR2 matrix revision (B12.1). One action per matrix row that had none; M-numbers: PERMISSION_TABLE s.A.
+    "prices.view_all_ranges",  # M4: every base range and branch override (SA, WA); others see own branch only
+    "warehouse.view",  # M6: warehouse page and stock levels (SA, WA, central; BA own branch's assignments)
+    "warehouse.adjust",  # M8: damage, loss, found, count correction (SA, WA, central)
+    "transfers.branch_to_branch",  # M10: assign stock to another branch (SA; BA own branch's stock)
+    "receipts.download",  # M14: download or share an e-receipt (SA all branches; BA, FS own branch)
+    "reports.sales",  # M16: sales reports (SA all branches, BA own branch)
+    "reports.stock",  # M17: stock reports (SA, WA, central, BA own branch)
+    "price_requests.submit",  # M18: Branch Admin, own branch only
+    "price_requests.decide",  # M19: approve or reject price change requests (SA, WA)
+    "price_requests.view",  # M20: SA, WA all; BA the own branch's
+    "notifications.view",  # B12.10: read and mark read one's own notifications (every role)
 ]
 
 _EVERYONE = {
@@ -52,43 +67,80 @@ _EVERYONE = {
     "stock.view",
     "stock.lookup_other_branches",
     "dispatches.view",
+    "notifications.view",
 }
+# Actions the Super Admin does not hold: submitting a price change request is Branch Admin only (M18).
+_NOT_SUPER_ADMIN = {"price_requests.submit"}
 ROLE_ACTIONS: dict[str, frozenset[str]] = {
-    c.SUPER_ADMIN: frozenset(a for a in ACTIONS),  # rows 4-31: every action, recorded under the SA's own ID
+    c.SUPER_ADMIN: frozenset(
+        a for a in ACTIONS if a not in _NOT_SUPER_ADMIN
+    ),  # recorded under the SA's own ID
     c.WAREHOUSE_ADMIN: frozenset(
         _EVERYONE
         | {
             "users.view",  # warehouse only (OQ-5)
             "items.manage",
             "items.view_cost",
+            "prices.manage",  # M2: by role (was a per-person grant)
+            "prices.view_all_ranges",  # M4
             "goods_receipts.manage",
             "goods_receipts.view",
             "dispatches.create",
-            "activity.view",  # row 41: warehouse activity (OQ-5)
+            "activity.view",  # row 41: warehouse users' events (M21)
             "items.import",
             "dashboard.view",
             "shortfalls.resolve",
+            "warehouse.view",
+            "warehouse.adjust",
+            "reports.stock",
+            "price_requests.decide",
+            "price_requests.view",
         }
     ),
-    # Read-only across every warehouse (contract 0.8.0): no cost, no stock or receipt writes.
-    c.CENTRAL_WAREHOUSE: frozenset(_EVERYONE | {"goods_receipts.view"}),
+    # Super-Admin-level over every warehouse (owner decision 2026-11-30, D10): the warehouse side of WA across
+    # all warehouses (see `can_act_in`). No selling, no user management, no cost, no catalogue or price
+    # administration, no audit or dashboard. The exact list is a default awaiting the owner (tasks.md D10).
+    c.CENTRAL_WAREHOUSE: frozenset(
+        _EVERYONE
+        | {
+            "goods_receipts.manage",
+            "goods_receipts.view",
+            "dispatches.create",
+            "warehouse.view",
+            "warehouse.adjust",
+            "reports.stock",
+        }
+    ),
     c.BRANCH_ADMIN: frozenset(
         _EVERYONE
         | {
             "users.view",
             "dispatches.waiting",
-            "dispatches.receive",
+            "dispatches.receive",  # M11: the receiving Branch Admin
             "sales.record",
             "sales.cancel",
-            "activity.view",
+            "activity.view",  # M21: events by users of the own branch
             "dashboard.view",
             "shortfalls.resolve",
+            "warehouse.view",  # M6: own branch's assignments only
+            "transfers.branch_to_branch",  # M10: own branch's stock only
+            "receipts.download",
+            "reports.sales",
+            "reports.stock",
+            "price_requests.submit",
+            "price_requests.view",
         }  # own branch (OQ-5)
     ),
-    c.FRONT_STAFF: frozenset(_EVERYONE | {"working_branch.select", "dispatches.waiting", "sales.record"}),
+    # M6: Front Staff have no warehouse or dispatch reads. M11: they cannot approve receipts.
+    c.FRONT_STAFF: frozenset(
+        (_EVERYONE - {"dispatches.view"})
+        | {"working_branch.select", "dispatches.waiting", "sales.record", "receipts.download"}
+    ),
 }
-# Per-person grants (section 3). Discount has no MVP action (Sprint 6).
-GRANT_ACTIONS = {c.RECEIVE_STOCK: "dispatches.receive", c.MANAGE_PRICES: "prices.manage"}
+# Per-person grants are retired by CR2 (D12): `receive_stock` and `manage_prices` no longer add any action
+# (price ranges belong to SA and WA by role, receipt approval to SA and the receiving BA). The codes stay for
+# rows already stored; `discount` never had an action.
+GRANT_ACTIONS: dict[str, str] = {}
 
 
 def active_grants(user: User) -> list[str]:
@@ -103,12 +155,7 @@ def effective_actions(user: User, role: str | None = None) -> list[str]:
     """Actions the user may perform in the active role, in contract order."""
     role = role or active_role(user)
     allowed = set(ROLE_ACTIONS.get(role or "", frozenset()))
-    # s3: Receive stock is Front Staff only, so a stale grant on another role adds nothing
-    allowed |= {
-        GRANT_ACTIONS[g]
-        for g in active_grants(user)
-        if g in GRANT_ACTIONS and (g != c.RECEIVE_STOCK or role == c.FRONT_STAFF)
-    }
+    allowed |= {GRANT_ACTIONS[g] for g in active_grants(user) if g in GRANT_ACTIONS}
     return [a for a in ACTIONS if a in allowed]
 
 
@@ -155,6 +202,8 @@ def can_act_in(user: User, location: Location, session: Any = None) -> bool:
     role = active_role(user)
     if role == c.SUPER_ADMIN:
         return True
+    if role == c.CENTRAL_WAREHOUSE:  # D10: every warehouse, never a branch
+        return location.kind == LocationKind.WAREHOUSE
     return role is not None and working_location_id(user, session) == location.id
 
 
