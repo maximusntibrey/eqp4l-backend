@@ -56,6 +56,7 @@ tags:
   - name: imports
   - name: activity
   - name: shortfalls
+  - name: notifications
 paths:
   /health/:
     get:
@@ -796,13 +797,17 @@ paths:
     get:
       tags: [items]
       operationId: itemFieldDefinitionsList
-      summary: Item field definitions per category (drives the item form and key_specs validation)
+      summary: Item field definitions per category (the item's common fields plus the category's active attributes)
+      description: |
+        B11.3: derived from the category's `Attribute` rows, nothing is hard-coded. `in_key_specs` is always false and `type`
+        `choice` covers select and multiselect attributes. Scheduled for removal at the sprint boundary (B13.4): read
+        `GET /categories/{id}/` instead.
       x-permission: any logged-in user (table row 13)
       parameters:
         - {name: category_id, in: query, required: true, schema: {type: integer}}
       responses:
         '200':
-          description: Common fields and key spec fields for the category.
+          description: Common fields and the category's attribute fields.
           content:
             application/json:
               schema:
@@ -846,10 +851,11 @@ paths:
       description: |
         SKU is generated (SKU-000001) unless one is supplied. A same SKU (any letter case) is 409
         `conflict` on field `sku`. A near-identical name and model does not block: it is returned in `warnings`.
-        Only SA or a user holding Manage prices may send `selling_price`; anyone else who
-        sends it gets 403 `permission_denied` (OQ-21). A price is not needed to create or
-        activate an item, but the item cannot be sold until a price exists.
-      x-permission: SA, WA (table row 15); selling_price needs SA or manage_prices (row 16)
+        The base price range is `min_price` and `max_price` (B12.8, CR6, CR8): both together on create, 0 < min <= max,
+        2 decimals; the maximum is the list price. Only SA and WA (`prices.manage`, matrix M2) may send them (else 403
+        `permission_denied`). `selling_price` is a read-only alias of `max_price`: sending it is 400. A price is not
+        needed to create or activate an item, but the item cannot be sold until a price exists.
+      x-permission: SA, WA (table row 15); min_price and max_price need prices.manage, SA and WA (matrix M2)
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
       requestBody:
@@ -937,9 +943,10 @@ paths:
       summary: Edit an item (before and after values are audited)
       description: |
         SKU is immutable once used in a transaction (400). Discontinued items cannot be edited (409).
-        `key_specs` on PATCH REPLACES the whole object (it is not merged): send every spec to keep. Omit it to leave the specs unchanged.
-        Only SA or a Manage prices holder may send `selling_price` (else 403 `permission_denied`, OQ-21).
-      x-permission: SA, WA (table row 15); selling_price needs SA or manage_prices (row 16)
+        `key_specs` is retired (B11.3): only an empty object is accepted (anything else is 400 on `key_specs`). Send attribute values in `dynamic_attributes`.
+        `min_price` and `max_price` (SA and WA only, else 403) may be sent alone when the item already has a range;
+        the pair is checked together (0 < min <= max, 400 on `min_price` or `max_price`). `selling_price` is read-only (400).
+      x-permission: SA, WA (table row 15); min_price and max_price need prices.manage, SA and WA (matrix M2)
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
       requestBody:
@@ -987,6 +994,83 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ItemWithCost'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/items/{id}/price-overrides/:
+    get:
+      tags: [items]
+      operationId: itemPriceOverridesList
+      summary: List an item's branch price overrides
+      description: Every branch that has its own range for the item (B12.9, CR6). The base range is on the item itself.
+      x-permission: SA, WA (matrix M4, prices.view_all_ranges)
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+      responses:
+        '200':
+          description: The overrides, by branch name.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/BranchOverride'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    put:
+      tags: [items]
+      operationId: itemPriceOverridesSet
+      summary: Give the chosen branches their own price range for an item
+      description: |
+        All or nothing for every branch in `branch_ids` (active branches, each once). `reason` is required. Send
+        both `min_price` and `max_price` (0 < min <= max, 2 decimals) or neither: with neither each branch is
+        prefilled from the base range. A branch that already has an override is updated (one per item per branch).
+        One audit event per branch (`price_override_set`).
+      x-permission: SA, WA (matrix M2, prices.manage)
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [branch_ids, reason]
+              properties:
+                branch_ids: {type: array, minItems: 1, maxItems: 100, items: {type: integer, minimum: 1}}
+                min_price: {$ref: '#/components/schemas/Money'}
+                max_price: {$ref: '#/components/schemas/Money'}
+                reason: {type: string, minLength: 1, maxLength: 200}
+      responses:
+        '200':
+          description: The saved overrides.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/BranchOverride'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/items/{id}/price-overrides/{branch_id}/:
+    delete:
+      tags: [items]
+      operationId: itemPriceOverridesRemove
+      summary: Remove a branch's own price range (the branch is priced from the base range again)
+      description: The optional `reason` query parameter (at most 200 characters) is written to the audit event `price_override_removed`. A branch without an override is 404.
+      x-permission: SA, WA (matrix M2, prices.manage)
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: branch_id, in: path, required: true, schema: {type: integer, minimum: 1}}
+        - {name: reason, in: query, required: false, schema: {type: string, maxLength: 200}}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '204': {description: Removed.}
         '400': {$ref: '#/components/responses/ValidationError'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -1417,8 +1501,10 @@ paths:
       operationId: activityLogList
       summary: Activity log (audit events), newest first by default
       description: |
-        SA sees every event; WA those of the warehouse; BA those of its own branch (a different `branch_id` is 403
-        `wrong_branch`). FS gets 403. `date_from` and `date_to` are calendar days in Africa/Accra, both inclusive; `date_from` after `date_to` is 400 on `date_to`.
+        Scoped by the ACTING user (B14.1, M21): SA sees every event; WA the events of users of its own warehouse
+        (including their item, category and price events, which have no branch); BA the events of users of its own
+        branch (a different `branch_id` is 403 `wrong_branch`). FS and `central_warehouse` get 403. `role` filters
+        by the acting user's role (job type). The log is read-only for every role, SA included. `date_from` and `date_to` are calendar days in Africa/Accra, both inclusive; `date_from` after `date_to` is 400 on `date_to`.
         `target_type` is the module / entity type (exact match). `search` is a case-insensitive contains match on
         action, target type, target ref and user login id only (never on stored values). `ordering` is one of
         `timestamp`, `user`, `action`, each with an optional leading `-` for descending; default `-timestamp`.
@@ -1430,6 +1516,7 @@ paths:
         - {name: user_id, in: query, schema: {type: integer, minimum: 1}}
         - {name: branch_id, in: query, schema: {type: integer, minimum: 1}}
         - {name: action, in: query, schema: {type: string, maxLength: 60}}
+        - {name: role, in: query, schema: {type: string, enum: [super_admin, warehouse_admin, central_warehouse, branch_admin, front_staff]}}
         - {name: target_type, in: query, schema: {type: string, maxLength: 40}}
         - {name: search, in: query, schema: {type: string, maxLength: 100}}
         - {name: ordering, in: query, schema: {type: string, enum: [timestamp, -timestamp, user, -user, action, -action]}}
@@ -1468,6 +1555,7 @@ paths:
         - {name: user_id, in: query, schema: {type: integer, minimum: 1}}
         - {name: branch_id, in: query, schema: {type: integer, minimum: 1}}
         - {name: action, in: query, schema: {type: string, maxLength: 60}}
+        - {name: role, in: query, schema: {type: string, enum: [super_admin, warehouse_admin, central_warehouse, branch_admin, front_staff]}}
         - {name: target_type, in: query, schema: {type: string, maxLength: 40}}
         - {name: search, in: query, schema: {type: string, maxLength: 100}}
         - {name: ordering, in: query, schema: {type: string, enum: [timestamp, -timestamp, user, -user, action, -action]}}
@@ -1484,6 +1572,77 @@ paths:
         '400': {$ref: '#/components/responses/ValidationError'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+
+  /api/v1/notifications/:
+    get:
+      tags: [notifications]
+      operationId: notificationsList
+      summary: The caller's own notifications, newest first
+      description: |
+        Only the caller's own notifications are ever returned (another user's are never visible). `unread=true`
+        keeps the unread ones, `unread=false` the read ones. A notification carries no cost, customer detail or
+        minimum price and never grants a permission.
+      x-permission: any logged-in user (matrix notifications.view)
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+        - {name: unread, in: query, schema: {type: boolean}}
+        - {name: type, in: query, schema: {type: string, maxLength: 60}}
+      responses:
+        '200':
+          description: Page of notifications.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    properties:
+                      results:
+                        type: array
+                        items: {$ref: '#/components/schemas/Notification'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/notifications/read-all/:
+    post:
+      tags: [notifications]
+      operationId: notificationsMarkAllRead
+      summary: Mark every unread notification of the caller as read
+      x-permission: any logged-in user (matrix notifications.view)
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '200':
+          description: How many were marked.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MarkAllReadResult'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/notifications/{id}/read/:
+    post:
+      tags: [notifications]
+      operationId: notificationsMarkRead
+      summary: Mark one of the caller's notifications as read
+      description: Another user's notification is 404. Marking a read notification again keeps its first read time.
+      x-permission: any logged-in user (matrix notifications.view)
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '200':
+          description: The notification, read.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Notification'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
 
   /api/v1/sales/:
     get:
@@ -1663,7 +1822,7 @@ paths:
         required), `sku` (an existing SKU is reused unchanged; item columns are then ignored), `name`,
         `category`, `brand` (needed for a new SKU, created as Draft), and the optional attribute columns
         `subtype`, `model_name`, `mpn`, `condition`, `grade` (each fills the attribute of the same key; a category
-        without that attribute, or a value it does not allow, refuses the row), `selling_price` (new items, needs the Manage prices right), `reorder_level`, `bin_label`
+        without that attribute, or a value it does not allow, refuses the row), `selling_price` (new items, SA and WA; a legacy single price, stored as the range min = max until B14.10), `reorder_level`, `bin_label`
         (warehouse only). The unit cost feeds the average cost before the opening balance is posted as
         `opening_balance` ledger rows. At most 2 MB and 5000 rows.
       x-permission: SA, WA (table rows 19, 20)
@@ -1793,6 +1952,21 @@ components:
         next: {type: string, nullable: true}
         previous: {type: string, nullable: true}
         results: {type: array, items: {}}
+    Notification:
+      type: object
+      required: [id, type, payload, created_at, read_at, is_read]
+      properties:
+        id: {type: integer}
+        type: {type: string, description: 'Open-ended kind, e.g. assignment_created.'}
+        payload: {type: object, additionalProperties: true}
+        created_at: {type: string, format: date-time}
+        read_at: {type: string, format: date-time, nullable: true}
+        is_read: {type: boolean, readOnly: true}
+    MarkAllReadResult:
+      type: object
+      required: [marked]
+      properties:
+        marked: {type: integer}
     Money:
       type: string
       pattern: '^\d+\.\d{2}$'
@@ -1828,6 +2002,16 @@ components:
         warehouses). `goods_receipts.manage` (write) stays SA and WA. The `central_warehouse` role is read-only:
         it holds `stock.view`, `items.view`, `branches.view`, `dispatches.view`, `find.use`,
         `stock.lookup_other_branches` and `goods_receipts.view`, and no cost or write action.
+        **Revised by the CR2 matrix (B12.1, PERMISSION_TABLE section A, awaiting owner approval; version stays
+        0.9.0 until B14.2):** `central_warehouse` is no longer read-only: it acts in every warehouse (receipts,
+        assignments, `warehouse.adjust`, `warehouse.view`, `reports.stock`), never in a branch, and holds no
+        selling, user, cost, price, audit or dashboard action. New actions, one per matrix row that had none:
+        `prices.view_all_ranges` (M4, SA and WA), `warehouse.view` (M6), `warehouse.adjust` (M8),
+        `transfers.branch_to_branch` (M10), `receipts.download` (M14), `reports.sales` (M16), `reports.stock`
+        (M17), `price_requests.submit` (M18, Branch Admin only), `price_requests.decide` (M19),
+        `price_requests.view` (M20) and `notifications.view` (every role). `prices.manage` is SA and WA by
+        role; `dispatches.receive` is SA and the receiving BA only; Front Staff no longer hold
+        `dispatches.view`. The per-person grants `receive_stock` and `manage_prices` add no action any more.
       enum:
         - users.manage
         - users.view
@@ -1854,6 +2038,17 @@ components:
         - shortfalls.resolve
         - design_system.view
         - goods_receipts.view
+        - prices.view_all_ranges
+        - warehouse.view
+        - warehouse.adjust
+        - transfers.branch_to_branch
+        - receipts.download
+        - reports.sales
+        - reports.stock
+        - price_requests.submit
+        - price_requests.decide
+        - price_requests.view
+        - notifications.view
     ItemStatus:
       type: string
       description: |
@@ -1953,7 +2148,7 @@ components:
           items: {$ref: '#/components/schemas/PersonPermission'}
     Me:
       type: object
-      required: [user, active_role, working_branch, must_pick_branch, all_branches, can_assign_multiple_roles, permissions, menu, home_links, must_change_password]
+      required: [user, active_role, working_branch, must_pick_branch, all_branches, can_assign_multiple_roles, permissions, menu, home_links, catalog, must_change_password]
       properties:
         user: {$ref: '#/components/schemas/User'}
         active_role: {$ref: '#/components/schemas/RoleCode'}
@@ -1985,8 +2180,18 @@ components:
             gets Activity, Shortfalls, Sell, Find, Receive and Sales; Warehouse Admin gets Activity and
             Shortfalls; Branch Admin gets Activity, Shortfalls and Sales (own location, OQ-25). A tile is
             shown only to a holder of its action (`activity.view`, `shortfalls.resolve`); Front Staff get none.
-            Shortfalls opens `/shortfalls`, Activity opens `/activity` (v0.5.2, FQ-16).
+            Shortfalls opens `/shortfalls`, Activity opens `/activity` (v0.5.2, FQ-16). B12.7: Super Admin and
+            Warehouse Admin also get Categories (`/categories`, category and attribute management, action
+            `items.manage`); Branch Admin and Front Staff do not.
           items: {$ref: '#/components/schemas/MenuItem'}
+        catalog: {$ref: '#/components/schemas/CatalogHint'}
+    CatalogHint:
+      type: object
+      description: 'B12.5: empty-state hint. Holds no category data.'
+      required: [has_active_category, can_create_categories]
+      properties:
+        has_active_category: {type: boolean, description: 'False when no active category exists (a fresh system), so no item can be created yet.'}
+        can_create_categories: {type: boolean, description: 'True for Super Admin and Warehouse Admin (action items.manage): show the create prompt. Others see an ask-an-admin message.'}
     MenuItem:
       type: object
       required: [key, label, path]
@@ -2092,10 +2297,11 @@ components:
               is_self_approval: {type: boolean}
     AttributeDataType:
       type: string
-      enum: [text, number, decimal, boolean, select, multiselect]
+      enum: [text, number, decimal, boolean, select, multiselect, date]
+      description: '`date` values are ISO 8601 calendar dates (YYYY-MM-DD, a real day), stored and returned as text.'
     Attribute:
       type: object
-      required: [id, internal_key, name, data_type, options, required, is_active, display_order]
+      required: [id, internal_key, name, data_type, options, required, is_active, display_order, unit, help_text, is_searchable, show_in_list]
       properties:
         id: {type: integer}
         internal_key: {type: string, pattern: '^[a-z][a-z0-9_]{0,49}$'}
@@ -2105,9 +2311,13 @@ components:
         required: {type: boolean, description: 'Needed to activate an item of the category (drafts may omit it).'}
         is_active: {type: boolean, description: 'false: cannot be set on items; stored values are kept.'}
         display_order: {type: integer}
+        unit: {type: string, maxLength: 20, description: 'Shown next to the value, for example kg. Empty if none.'}
+        help_text: {type: string, maxLength: 200, description: 'Hint under the input. Empty if none.'}
+        is_searchable: {type: boolean, description: 'Offered as a filter in item search (B13.13).'}
+        show_in_list: {type: boolean, description: 'Shown as a column in item lists (B13.13).'}
     AttributeWrite:
       type: object
-      description: Create needs internal_key, name and data_type. PATCH accepts name, options, required, is_active; sending internal_key or data_type on PATCH is 400.
+      description: Create needs name and data_type; internal_key is generated from the name when omitted (lowercase words joined by underscores, a numbered suffix _2, _3 on a clash in the category). PATCH accepts name, options, required, is_active, unit, help_text, is_searchable, show_in_list; sending internal_key or data_type on PATCH is 400.
       properties:
         internal_key: {type: string}
         name: {type: string, maxLength: 100}
@@ -2115,6 +2325,10 @@ components:
         options: {type: array, items: {type: string, maxLength: 200}}
         required: {type: boolean}
         is_active: {type: boolean}
+        unit: {type: string, maxLength: 20}
+        help_text: {type: string, maxLength: 200}
+        is_searchable: {type: boolean}
+        show_in_list: {type: boolean}
     Category:
       type: object
       required: [id, internal_key, name, is_active, display_order, attributes]
@@ -2173,6 +2387,16 @@ components:
         dropped. An unknown or deactivated key is 400 `validation_error` on `dynamic_attributes.<key>`. On PATCH the
         object REPLACES the stored one. `POST /items/{id}/status/` to `active` is 400 when a required attribute is
         missing (`dynamic_attributes.<key>`).
+    BranchOverride:
+      type: object
+      required: [branch_id, branch_name, min_price, max_price, reason, updated_at]
+      properties:
+        branch_id: {type: integer}
+        branch_name: {type: string}
+        min_price: {$ref: '#/components/schemas/Money'}
+        max_price: {$ref: '#/components/schemas/Money'}
+        reason: {type: string}
+        updated_at: {type: string, format: date-time}
     Item:
       type: object
       required: [id, sku, name, category_id, brand_id, unit_of_measure, status, key_specs, dynamic_attributes, show_on_website]
@@ -2186,12 +2410,13 @@ components:
         description: {type: string}
         unit_of_measure: {type: string, enum: [piece]}
         status: {$ref: '#/components/schemas/ItemStatus'}
-        key_specs: {type: object, additionalProperties: true, description: Validated against the category field definitions.}
+        key_specs: {type: object, additionalProperties: true, deprecated: true, description: 'Retired (B11.3): always an empty object. Removed at the sprint boundary (B13.4). Use dynamic_attributes.'}
         dynamic_attributes: {$ref: '#/components/schemas/DynamicAttributes'}
         image_url: {type: string, nullable: true}
         show_on_website: {type: boolean}
         search_keywords: {type: string}
-        selling_price: {allOf: [{$ref: '#/components/schemas/Money'}], nullable: true, description: Null until a price is set. An item cannot be sold while it is null (OQ-21).}
+        max_price: {allOf: [{$ref: '#/components/schemas/Money'}], nullable: true, description: 'The list price (the base range maximum). Null until a price is set.'}
+        selling_price: {allOf: [{$ref: '#/components/schemas/Money'}], nullable: true, deprecated: true, readOnly: true, description: Read-only alias of max_price during the transition. An item cannot be sold while it is null (OQ-21).}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
     ItemWithCost:
@@ -2201,6 +2426,10 @@ components:
         - type: object
           required: [average_cost]
           properties:
+            min_price:
+              allOf: [{$ref: '#/components/schemas/Money'}]
+              nullable: true
+              description: The base range minimum. SA and WA only (this variant); BA and FS never receive it here (B13.6 adds their own branch's effective range).
             average_cost:
               allOf: [{$ref: '#/components/schemas/Money'}]
               nullable: true
@@ -2214,11 +2443,12 @@ components:
         category_id: {type: integer}
         brand_id: {type: integer}
         description: {type: string}
-        key_specs: {type: object, additionalProperties: true, description: On PATCH this replaces the whole object (not merged).}
+        key_specs: {type: object, additionalProperties: true, deprecated: true, description: 'Retired (B11.3): send {} or omit. Any other value is 400. Removed at the sprint boundary (B13.4).'}
         dynamic_attributes: {$ref: '#/components/schemas/DynamicAttributes'}
         show_on_website: {type: boolean}
         search_keywords: {type: string}
-        selling_price: {allOf: [{$ref: '#/components/schemas/Money'}], description: Only SA or a Manage prices holder may send it; anyone else gets 403 (OQ-21).}
+        min_price: {allOf: [{$ref: '#/components/schemas/Money'}], description: 'Base range minimum, above 0 and at most max_price. SA and WA only (403 otherwise).'}
+        max_price: {allOf: [{$ref: '#/components/schemas/Money'}], description: 'Base range maximum, the list price. SA and WA only (403 otherwise).'}
     ItemWithCostAndWarnings:
       allOf:
         - $ref: '#/components/schemas/ItemWithCost'

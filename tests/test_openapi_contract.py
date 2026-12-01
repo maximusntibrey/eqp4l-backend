@@ -75,7 +75,7 @@ def test_idempotency_key_on_every_state_changing_op(spec: dict[str, Any]) -> Non
         if needs_key:
             count += 1
             assert {"400", "409"} <= set(op["responses"]), (path, method)  # bad key, key conflict
-    assert count == 29  # guards against an op silently dropping out of the check
+    assert count == 33  # guards against an op silently dropping out of the check
 
 
 def test_status_enums_match_mapping(spec: dict[str, Any]) -> None:
@@ -114,7 +114,9 @@ def test_brand_endpoints_and_price_rule_documented(spec: dict[str, Any]) -> None
         assert op["x-permission"].startswith("SA, WA")
     assert "is_active" in spec["components"]["schemas"]["Brand"]["properties"]
     for op in (paths["/api/v1/items/"]["post"], paths["/api/v1/items/{id}/"]["patch"]):
-        assert "403" in op["responses"] and "manage_prices" in op["x-permission"]
+        assert (
+            "403" in op["responses"] and "prices.manage" in op["x-permission"]
+        )  # M2 (B12.1): SA and WA by role
     assert paths["/api/v1/working-branch/"]["get"]["x-permission"].startswith("FS, SA")
 
 
