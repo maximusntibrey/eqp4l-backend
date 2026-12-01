@@ -1,0 +1,244 @@
+"""Price ranges: the base range, branch overrides and THE effective-price function (B12.8, B12.9; CR6, CR8).
+
+Rules (tasks.md D6 to D8, 3-Backend-Requirements section 4):
+- Every price is a range: 0 < min <= max, GHS, 2 decimals. The maximum is the list price.
+- A base range per item applies to every branch. A branch override (one per item per branch, a reason
+  required) replaces it for that branch only. Effective range = the override if there is one, else the base.
+- Removing an override reverts the branch to the base; a base change reaches every branch with no override.
+- Only SA and WA (`prices.manage`) write ranges; BA and FS never do.
+
+`effective_ranges` is the ONE function every reader uses (sales, items, stock views, receipts, reports and
+the public API, as each is built). Do not read `ItemPrice` or `BranchPrice` for a branch's price elsewhere.
+"""
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any, Literal
+
+from django.db import transaction
+from django.http import HttpRequest
+
+from accounts.models import User
+from audit.services import record_event
+from branches.models import Location, LocationKind
+from config.errors import ApiError
+from inventory.models import BranchPrice, Item, ItemPrice
+from notifications.services import notify_safe
+from roles import constants as c
+from roles.permissions import require_action
+
+TWO_DP = Decimal("0.01")
+MAX_PRICE = Decimal("10000000000")  # the column holds 10 integer digits
+REASON_MAX = 200
+
+
+@dataclass(frozen=True)
+class PriceRange:
+    min_price: Decimal
+    max_price: Decimal  # the list price
+    source: Literal["branch", "base"]
+
+
+def money(value: Decimal) -> str:
+    return str(value.quantize(TWO_DP))
+
+
+def validate_range(low: Decimal | None, high: Decimal | None) -> tuple[Decimal, Decimal]:
+    """0 < min <= max with 2 decimals; the error names the field at fault."""
+    if low is None:
+        raise ApiError(400, "validation_error", "Send the minimum price too.", "min_price")
+    if high is None:
+        raise ApiError(400, "validation_error", "Send the maximum price too.", "max_price")
+    for value, field in ((low, "min_price"), (high, "max_price")):
+        if value != value.quantize(TWO_DP):
+            raise ApiError(400, "validation_error", "Use at most 2 decimals.", field)
+        if value >= MAX_PRICE:
+            raise ApiError(400, "validation_error", "This amount is too large.", field)
+    if low <= 0:
+        raise ApiError(400, "validation_error", "The minimum price must be above 0.", "min_price")
+    if low > high:
+        raise ApiError(400, "validation_error", "The minimum cannot be above the maximum.", "min_price")
+    return low, high
+
+
+# ---- the effective-price function ------------------------------------------------------------------------
+
+
+def effective_ranges(item_ids: Iterable[int], location_id: int | None) -> dict[int, PriceRange]:
+    """Effective range per item at a location: its branch override, else the base range.
+
+    Items with neither are left out. `location_id` None (or a warehouse, which has no overrides) gives the
+    base range. Two queries however many items.
+    """
+    ids = set(item_ids)
+    if not ids:
+        return {}
+    found = {
+        item_id: PriceRange(low, high, "base")
+        for item_id, low, high in ItemPrice.objects.filter(item_id__in=ids).values_list(
+            "item_id", "min_price", "max_price"
+        )
+    }
+    if location_id is not None:
+        overrides = BranchPrice.objects.filter(item_id__in=ids, location_id=location_id)
+        for item_id, low, high in overrides.values_list("item_id", "min_price", "max_price"):
+            found[item_id] = PriceRange(low, high, "branch")
+    return found
+
+
+def effective_range(item_id: int, location_id: int | None) -> PriceRange | None:
+    return effective_ranges([item_id], location_id).get(item_id)
+
+
+# ---- the base range ---------------------------------------------------------------------------------------
+
+
+def resolve_base_range(data: dict[str, Any], item: Item | None) -> tuple[Decimal, Decimal] | None:
+    """The range an item write asks for, checked against what is stored; None when it sends no price field.
+
+    Either end may be sent alone for an item that already has a range; an item without one needs both.
+    The stored row is read under a row lock, so call this inside the transaction that locked the item.
+    """
+    if "min_price" not in data and "max_price" not in data:
+        return None
+    stored = ItemPrice.objects.select_for_update().filter(item=item).first() if item is not None else None
+    low = data.get("min_price", stored.min_price if stored else None)
+    high = data.get("max_price", stored.max_price if stored else None)
+    return validate_range(low, high)
+
+
+def save_base_range(item: Item, low_high: tuple[Decimal, Decimal] | None, actor: User) -> None:
+    if low_high is not None:
+        ItemPrice.objects.update_or_create(
+            item=item, defaults={"min_price": low_high[0], "max_price": low_high[1], "updated_by": actor}
+        )
+
+
+# ---- branch overrides -------------------------------------------------------------------------------------
+
+
+def _locked_item(item_id: int) -> Item:
+    item = Item.objects.select_for_update().filter(pk=item_id).first()
+    if item is None:
+        raise ApiError(404, "not_found", "No such item.")
+    return item
+
+
+def _range_dict(row: BranchPrice) -> dict[str, str]:
+    return {"min_price": money(row.min_price), "max_price": money(row.max_price)}
+
+
+def _notify_branch(branch: Location, item: Item, kind: str, row: BranchPrice | None) -> None:
+    """Tell the branch's admins their price changed. The payload carries the maximum only (D8)."""
+    payload: dict[str, Any] = {"item_id": item.pk, "sku": item.sku, "branch_id": branch.pk}
+    if row is not None:
+        payload["max_price"] = money(row.max_price)
+    notify_safe(kind, role=c.BRANCH_ADMIN, location=branch, payload=payload)
+
+
+def set_branch_overrides(
+    request: HttpRequest | None,
+    actor: User,
+    item_id: int,
+    branch_ids: list[int],
+    min_price: Decimal | None,
+    max_price: Decimal | None,
+    reason: str,
+) -> list[BranchPrice]:
+    """Give each chosen branch its own range for the item, all or nothing (bulk branch select).
+
+    No range sent: each branch is prefilled from the base range (D7). A reason is required. Setting a branch
+    that already has an override updates its one row. One audit event per branch.
+    """
+    require_action(actor, "prices.manage")
+    reason = reason.strip()
+    if not reason:
+        raise ApiError(400, "validation_error", "Say why this branch has its own price.", "reason")
+    if len(reason) > REASON_MAX:
+        raise ApiError(400, "validation_error", f"Use at most {REASON_MAX} characters.", "reason")
+    if not branch_ids:
+        raise ApiError(400, "validation_error", "Choose at least one branch.", "branch_ids")
+    for i, branch_id in enumerate(branch_ids):
+        if branch_id in branch_ids[:i]:
+            raise ApiError(400, "validation_error", "Each branch can appear once.", f"branch_ids[{i}]")
+    if (min_price is None) != (max_price is None):
+        missing = "min_price" if min_price is None else "max_price"
+        raise ApiError(400, "validation_error", "Send both the minimum and the maximum, or neither.", missing)
+    with transaction.atomic():
+        item = _locked_item(item_id)
+        branches = {b.pk: b for b in Location.objects.filter(pk__in=branch_ids)}
+        for i, branch_id in enumerate(branch_ids):
+            branch = branches.get(branch_id)
+            if branch is None or branch.kind != LocationKind.BRANCH or not branch.is_active:
+                raise ApiError(400, "validation_error", "Choose an active branch.", f"branch_ids[{i}]")
+        if min_price is None:
+            base = ItemPrice.objects.filter(item=item).first()
+            if base is None:
+                message = "The item has no base range: send the minimum and maximum."
+                raise ApiError(400, "validation_error", message, "min_price")
+            low, high = validate_range(base.min_price, base.max_price)
+        else:
+            low, high = validate_range(min_price, max_price)
+        saved: list[BranchPrice] = []
+        for branch_id in branch_ids:
+            branch = branches[branch_id]
+            row = BranchPrice.objects.select_for_update().filter(item=item, location=branch).first()
+            before = _range_dict(row) if row else None
+            if row is None:
+                row = BranchPrice(item=item, location=branch, created_by=actor)
+            row.min_price, row.max_price, row.reason, row.updated_by = low, high, reason, actor
+            row.save()
+            record_event(
+                "price_override_set",
+                request=request,
+                actor=actor,
+                location=branch,
+                target_type="item",
+                target_ref=item.sku,
+                before=before,
+                after={**_range_dict(row), "reason": reason},
+            )
+            saved.append(row)
+            _notify_branch(branch, item, "price_override_set", row)
+    return saved
+
+
+def remove_branch_override(
+    request: HttpRequest | None, actor: User, item_id: int, branch_id: int, reason: str = ""
+) -> None:
+    """Delete one branch's override: the branch is priced from the base range again."""
+    require_action(actor, "prices.manage")
+    reason = reason.strip()
+    if len(reason) > REASON_MAX:
+        raise ApiError(400, "validation_error", f"Use at most {REASON_MAX} characters.", "reason")
+    with transaction.atomic():
+        item = _locked_item(item_id)
+        row = (
+            BranchPrice.objects.select_for_update(of=("self",))
+            .select_related("location")
+            .filter(item=item, location_id=branch_id)
+            .first()
+        )
+        if row is None:
+            raise ApiError(404, "not_found", "That branch has no price of its own for this item.")
+        before = _range_dict(row)
+        location = row.location
+        row.delete()
+        record_event(
+            "price_override_removed",
+            request=request,
+            actor=actor,
+            location=location,
+            target_type="item",
+            target_ref=item.sku,
+            before=before,
+            after={"reason": reason} if reason else None,
+        )
+        _notify_branch(location, item, "price_override_removed", None)
+
+
+def list_overrides(item_id: int) -> list[BranchPrice]:
+    return list(
+        BranchPrice.objects.filter(item_id=item_id).select_related("location").order_by("location__name")
+    )

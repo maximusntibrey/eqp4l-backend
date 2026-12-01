@@ -18,7 +18,8 @@ from accounts.models import User
 from audit.services import record_event
 from branches.models import LocationKind
 from config.errors import ApiError
-from inventory.models import ItemCost, ItemPrice
+from inventory.models import ItemCost
+from inventory.pricing import effective_ranges
 from roles import constants as c
 from roles.permissions import require_action, require_location
 from roles.services import active_role
@@ -54,7 +55,10 @@ def record_sale(request: HttpRequest, actor: User, data: dict[str, Any], operati
         raise ApiError(400, "validation_error", "Choose a payment method.", "payment_method")
     lines: list[dict[str, Any]] = data["lines"]
     items = active_items(lines, "sold")
-    prices = dict(ItemPrice.objects.filter(item__in=items.values()).values_list("item_id", "selling_price"))
+    # CR6: the price list price is the selling branch's effective MAXIMUM (its override, else the base range).
+    # B13.7 adds the actual price a seller may enter inside [min, max]; until then a line sells at max.
+    ranges = effective_ranges(items.keys(), location.pk)
+    prices = {item_id: found.max_price for item_id, found in ranges.items()}
     for i, line in enumerate(lines):
         if line["item_id"] not in prices:
             raise ApiError(

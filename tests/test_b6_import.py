@@ -13,11 +13,8 @@ from rest_framework.test import APIClient
 from audit.models import AuditEvent
 from config.errors import ApiError
 from inventory import imports
-from inventory.catalog import SUBTYPES
 from inventory.models import (
-    Attribute,
     Brand,
-    Category,
     ImportBatch,
     Item,
     ItemCost,
@@ -25,9 +22,8 @@ from inventory.models import (
     ItemStatus,
     StockBalance,
 )
-from roles import constants as c
-from roles.models import UserPermission
 from stock_ledger.models import SourceType, StockMovement
+from tests import factories
 from tests.api import client_as
 
 URL = "/api/v1/item-imports/"
@@ -42,20 +38,16 @@ GOOD = (
 @pytest.fixture(autouse=True)
 def reference_brand(locations: Any) -> None:
     Brand.objects.create(name="HP")
-    # CR1: the CSV columns subtype, model_name, mpn and condition fill category attributes of the same key.
-    for category in Category.objects.all():
-        for order, (key, data_type, options) in enumerate(
-            [
-                ("subtype", "select", SUBTYPES.get(category.name, [])),
-                ("model_name", "text", []),
-                ("mpn", "text", []),
-                ("condition", "select", ["new", "refurbished", "used"]),
-            ]
-        ):
-            Attribute.objects.create(
-                category=category, internal_key=key, name=key, data_type=data_type, options=options,
-                display_order=order,
-            )  # fmt: skip
+    # A fresh system has no categories (B12.2): the CSV columns are the attribute keys of each category.
+    for name in ("Laptop", "Accessory"):
+        category = factories.category(name)
+        for key, data_type, options in [
+            ("subtype", "select", ["Business", "Gaming", "Laptop chargers", "Mice"]),
+            ("model_name", "text", []),
+            ("mpn", "text", []),
+            ("condition", "select", ["new", "refurbished", "used"]),
+        ]:
+            factories.attribute(category, key, data_type, options=options)
 
 
 def csv_file(text: str, name: str = "stock.csv") -> SimpleUploadedFile:
@@ -296,17 +288,30 @@ def test_a_bin_label_belongs_to_a_warehouse_row(sa: APIClient, locations: Any) -
     assert nothing_written()
 
 
-def test_setting_a_price_needs_the_manage_prices_right(wa: APIClient, users: dict[str, Any]) -> None:
+def test_a_legacy_single_price_becomes_the_range_min_equals_max(wa: APIClient, users: dict[str, Any]) -> None:
+    """CR2 (M2): WA sets prices by role. The legacy column is one price: min = max (B14.10)."""
     text = f"{HEADER},selling_price\n,Cable,Accessory,Mice,HP,C1,M1,new,5,2.00,9.50\n"
-    report = send(wa, text, dry_run=False).json()
-    assert not report["committed"]
-    assert report["errors"] == [
-        {"row": 2, "field": "selling_price", "message": "You are not allowed to set prices."}
-    ]
-    assert nothing_written()
-    UserPermission.objects.create(user=users["wa"], permission=c.MANAGE_PRICES)
     assert send(wa, text, dry_run=False).json()["committed"]
-    assert ItemPrice.objects.get().selling_price == Decimal("9.50")
+    row = ItemPrice.objects.get()
+    assert (row.min_price, row.max_price, row.selling_price) == (
+        Decimal("9.50"),
+        Decimal("9.50"),
+        Decimal("9.50"),
+    )
+
+
+def test_a_zero_price_is_refused_in_the_import(wa: APIClient) -> None:
+    text = f"{HEADER},selling_price\n,Cable,Accessory,Mice,HP,C1,M1,new,5,2.00,0.00\n"
+    report = send(wa, text, dry_run=False).json()
+    assert not report["committed"] and report["errors"][0]["field"] == "selling_price"
+    assert nothing_written()
+
+
+def test_branch_roles_cannot_import_prices_or_anything(users: dict[str, Any], locations: Any) -> None:
+    text = f"{HEADER},selling_price\n,Cable,Accessory,Mice,HP,C1,M1,new,5,2.00,9.50\n"
+    for key in ("ba", "fs"):
+        assert send(client_as(users[key]), text, dry_run=False, location=locations["wh"]).status_code == 403
+    assert nothing_written()
 
 
 def test_a_price_on_an_existing_item_is_refused(wa: APIClient, sa: APIClient, locations: Any) -> None:

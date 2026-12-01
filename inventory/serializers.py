@@ -3,11 +3,12 @@
 Cost lives only in the `*WithCost` classes, which only the SA/WA-only endpoints use.
 """
 
-from decimal import Decimal
 from typing import Any
 
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.files.storage import default_storage
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from inventory.models import Attribute, AttributeDataType, Brand, Category, Item, ItemStatus, StockBalance
@@ -27,6 +28,10 @@ class AttributeSerializer(serializers.ModelSerializer[Attribute]):
             "required",
             "is_active",
             "display_order",
+            "unit",
+            "help_text",
+            "is_searchable",
+            "show_in_list",
         ]
 
 
@@ -54,7 +59,8 @@ class CategoryWriteSerializer(serializers.Serializer[object]):
 
 
 class AttributeWriteSerializer(serializers.Serializer[object]):
-    """Create needs internal_key, name and data_type; PATCH sends name, options, required, is_active."""
+    """Create needs name and data_type (the key is generated from the name when omitted); PATCH sends name,
+    options, required, is_active, unit, help_text, is_searchable and show_in_list."""
 
     internal_key = serializers.CharField(max_length=50, required=False)
     name = serializers.CharField(max_length=100, required=False)
@@ -62,6 +68,10 @@ class AttributeWriteSerializer(serializers.Serializer[object]):
     options = serializers.ListField(child=serializers.CharField(max_length=200), required=False)
     required = serializers.BooleanField(required=False)  # type: ignore[assignment]
     is_active = serializers.BooleanField(required=False)
+    unit = serializers.CharField(max_length=20, allow_blank=True, required=False)
+    help_text = serializers.CharField(max_length=200, allow_blank=True, required=False)  # type: ignore[assignment]
+    is_searchable = serializers.BooleanField(required=False)
+    show_in_list = serializers.BooleanField(required=False)
 
 
 class ReorderSerializer(serializers.Serializer[object]):
@@ -94,7 +104,9 @@ class ItemSerializer(serializers.ModelSerializer[Item]):
     brand_id = serializers.IntegerField(read_only=True)
     brand_name = serializers.CharField(source="brand.name", read_only=True)
     image_url = serializers.SerializerMethodField()
-    selling_price = serializers.SerializerMethodField()
+    max_price = serializers.SerializerMethodField()  # the list price (B12.8)
+    selling_price = serializers.SerializerMethodField()  # read-only alias of max_price during the transition
+    key_specs = serializers.SerializerMethodField()  # retired (B11.3); {} until B13.4 removes it
 
     class Meta:
         model = Item
@@ -113,26 +125,47 @@ class ItemSerializer(serializers.ModelSerializer[Item]):
             "image_url",
             "show_on_website",
             "search_keywords",
+            "max_price",
             "selling_price",
             "created_at",
             "updated_at",
         ]
 
+    @extend_schema_field(OpenApiTypes.OBJECT)
+    def get_key_specs(self, obj: Item) -> dict[str, Any]:
+        return {}
+
     def get_image_url(self, obj: Item) -> str | None:
         return default_storage.url(obj.image) if obj.image else None
 
-    def get_selling_price(self, obj: Item) -> str | None:
+    def get_max_price(self, obj: Item) -> str | None:
+        # BA and FS read the effective range of their working branch (B12.9): the view puts it in the context
+        found = self.context.get("effective", {}).get(obj.pk)
+        if found is not None:
+            return money(found.max_price)
         try:
-            return money(obj.price.selling_price)
+            return money(obj.price.max_price)
         except ObjectDoesNotExist:
             return None
 
+    def get_selling_price(self, obj: Item) -> str | None:
+        return self.get_max_price(obj)
+
 
 class ItemWithCostSerializer(ItemSerializer):
+    """The SA and WA variant: cost and the base range's minimum (until B13.6 makes ranges role-aware)."""
+
     average_cost = serializers.SerializerMethodField()
+    min_price = serializers.SerializerMethodField()
 
     class Meta(ItemSerializer.Meta):
-        fields = [*ItemSerializer.Meta.fields, "average_cost"]
+        fields = [*ItemSerializer.Meta.fields, "min_price", "average_cost"]
+
+    def get_min_price(self, obj: Item) -> str | None:
+        try:
+            return money(obj.price.min_price)
+        except ObjectDoesNotExist:
+            return None
 
     def get_average_cost(self, obj: Item) -> str | None:
         try:
@@ -166,9 +199,16 @@ class ItemWriteSerializer(serializers.Serializer[object]):
     dynamic_attributes = serializers.DictField(required=False)
     show_on_website = serializers.BooleanField(required=False)
     search_keywords = serializers.CharField(allow_blank=True, required=False)
-    selling_price = serializers.DecimalField(
-        max_digits=12, decimal_places=2, min_value=Decimal(0), required=False
-    )
+    # Base price range (B12.8): checked as a pair by inventory.pricing (0 < min <= max). SA and WA only.
+    min_price = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
+    max_price = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if "selling_price" in self.initial_data:
+            raise serializers.ValidationError(
+                {"selling_price": "selling_price is read-only now: send min_price and max_price."}
+            )
+        return attrs
 
 
 class ItemQuerySerializer(serializers.Serializer[object]):

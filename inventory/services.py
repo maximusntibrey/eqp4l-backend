@@ -21,9 +21,9 @@ from rest_framework.exceptions import ValidationError
 from accounts.models import LoginIdSequence, User
 from audit.services import record_event
 from config.errors import ApiError
-from inventory.catalog import KEY_SPECS, FieldDef
 from inventory.category_services import missing_required, validate_attribute_values
 from inventory.models import Brand, Category, Item, ItemPrice, ItemStatus
+from inventory.pricing import resolve_base_range, save_base_range
 from roles.permissions import require_action
 from roles.services import active_role
 from sales.models import SaleLine
@@ -34,7 +34,6 @@ from warehouse.models import GoodsReceiptLine
 REQUIRED_ON_CREATE = ("name", "category_id", "brand_id")
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 IMAGE_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
-_TEXT_MAX = 200
 
 
 def money(value: Decimal | None) -> str | None:
@@ -59,7 +58,7 @@ def _audit(request: HttpRequest, actor: User, action: str, item: Item, **values:
 
 
 def snapshot(item: Item) -> dict[str, Any]:
-    price = ItemPrice.objects.filter(item=item).values_list("selling_price", flat=True).first()
+    price = ItemPrice.objects.filter(item=item).values_list("min_price", "max_price").first()
     return {
         "sku": item.sku,
         "name": item.name,
@@ -67,11 +66,11 @@ def snapshot(item: Item) -> dict[str, Any]:
         "brand_id": item.brand_id,
         "description": item.description,
         "status": item.status,
-        "key_specs": item.key_specs,
         "dynamic_attributes": item.dynamic_attributes,
         "show_on_website": item.show_on_website,
         "search_keywords": item.search_keywords,
-        "selling_price": money(price),
+        "min_price": money(price[0]) if price else None,
+        "max_price": money(price[1]) if price else None,
     }
 
 
@@ -104,53 +103,12 @@ def item_in_use(item: Item) -> bool:
 # ---- validation -----------------------------------------------------------------------------------------
 
 
-def _check_spec(definition: FieldDef, value: Any) -> Any:
-    kind = definition.type
-    if kind == "integer" and isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-        return value
-    if kind == "boolean" and isinstance(value, bool):
-        return value
-    if kind == "text" and isinstance(value, str) and value.strip():
-        if len(value.strip()) <= _TEXT_MAX:
-            return value.strip()
-        raise ValueError(f"Use at most {_TEXT_MAX} characters.")
-    if kind == "choice" and value in definition.choices:
-        return value
-    if kind == "decimal" and not isinstance(value, bool) and isinstance(value, (int, float, str)):
-        try:
-            number = Decimal(str(value))
-        except ArithmeticError:
-            raise ValueError("Enter a number.") from None
-        if number.is_finite() and number >= 0:
-            return str(number)  # JSON keeps it exact as text
-    raise ValueError("Choose one of the listed values." if kind == "choice" else f"Enter a valid {kind}.")
-
-
-def validate_key_specs(category_name: str, specs: Any) -> dict[str, Any]:
-    """Unknown keys and wrong types are refused; empty values are dropped. Required-ness is for activation."""
-    if not isinstance(specs, dict):
-        raise ValidationError({"key_specs": ["Send the key specs as an object."]})
-    definitions = {d.key: d for d in KEY_SPECS.get(category_name, [])}
-    errors: dict[str, list[str]] = {}
-    clean: dict[str, Any] = {}
-    for key, value in specs.items():
-        if key not in definitions:
-            errors[key] = ["This is not a key spec of this category."]
-        elif value is None or value == "":
-            continue
-        else:
-            try:
-                clean[key] = _check_spec(definitions[key], value)
-            except ValueError as exc:
-                errors[key] = [str(exc)]
-    if errors:
-        raise ValidationError({"key_specs": errors})
-    return clean
-
-
 def _clean(data: dict[str, Any], item: Item | None) -> dict[str, Any]:
     """Resolve and check references and key specs; returns the model fields to set."""
-    changes = {k: v for k, v in data.items() if k not in ("selling_price", "key_specs", "dynamic_attributes")}
+    if data.get("key_specs"):  # retired field: only an empty value is accepted until it leaves the contract
+        raise ApiError(400, "validation_error", "key_specs is retired: send dynamic_attributes.", "key_specs")
+    skipped = ("min_price", "max_price", "key_specs", "dynamic_attributes")
+    changes = {k: v for k, v in data.items() if k not in skipped}
     category = item.category if item else None
     if "category_id" in changes:
         category = Category.objects.filter(pk=changes.pop("category_id")).first()
@@ -166,8 +124,6 @@ def _clean(data: dict[str, Any], item: Item | None) -> dict[str, Any]:
         if brand is None or (not brand.is_active and (item is None or item.brand_id != brand.pk)):
             raise ApiError(400, "validation_error", "Choose an active brand.", "brand_id")
         changes["brand"] = brand
-    if "key_specs" in data or item is None or category != item.category:
-        changes["key_specs"] = validate_key_specs(category.name, data.get("key_specs", {}))
     if "dynamic_attributes" in data or item is None or category != item.category:
         # a category change drops the old values: they belong to another schema
         same = item is not None and category == item.category
@@ -215,9 +171,8 @@ def _next_sku() -> str:
             return sku
 
 
-def _set_price(item: Item, price: Decimal | None, actor: User) -> None:
-    if price is not None:
-        ItemPrice.objects.update_or_create(item=item, defaults={"selling_price": price, "updated_by": actor})
+def _sets_price(data: dict[str, Any]) -> bool:
+    return "min_price" in data or "max_price" in data
 
 
 # ---- item operations ------------------------------------------------------------------------------------
@@ -225,8 +180,8 @@ def _set_price(item: Item, price: Decimal | None, actor: User) -> None:
 
 def create_item(request: HttpRequest, actor: User, data: dict[str, Any]) -> tuple[Item, list[dict[str, Any]]]:
     require_action(actor, "items.manage")
-    if "selling_price" in data:
-        require_action(actor, "prices.manage")  # row 16: SA or a Manage prices holder
+    if _sets_price(data):
+        require_action(actor, "prices.manage")  # M2: SA and WA by role
     for field in REQUIRED_ON_CREATE:
         if field not in data:
             raise ApiError(400, "validation_error", "This field is required.", field)
@@ -235,7 +190,7 @@ def create_item(request: HttpRequest, actor: User, data: dict[str, Any]) -> tupl
             fields = _clean(data, None)
             fields["sku"] = fields.get("sku") or _next_sku()
             item = Item.objects.create(status=ItemStatus.DRAFT, created_by=actor, updated_by=actor, **fields)
-            _set_price(item, data.get("selling_price"), actor)
+            save_base_range(item, resolve_base_range(data, None), actor)
             _audit(request, actor, "item_created", item, after=snapshot(item))
     except IntegrityError:  # a concurrent create took the SKU first
         raise ApiError(409, "conflict", "That SKU is already in use.", "sku") from None
@@ -253,7 +208,7 @@ def update_item(
     request: HttpRequest, actor: User, item_id: int, data: dict[str, Any]
 ) -> tuple[Item, list[dict[str, Any]]]:
     require_action(actor, "items.manage")
-    if "selling_price" in data:
+    if _sets_price(data):
         require_action(actor, "prices.manage")
     try:
         with transaction.atomic():
@@ -268,7 +223,7 @@ def update_item(
                 setattr(item, name, value)
             item.updated_by = actor
             item.save()
-            _set_price(item, data.get("selling_price"), actor)
+            save_base_range(item, resolve_base_range(data, item), actor)
             _audit(request, actor, "item_updated", item, before=before, after=snapshot(item))
     except IntegrityError:
         raise ApiError(409, "conflict", "That SKU is already in use.", "sku") from None
@@ -295,13 +250,6 @@ def _require_complete(item: Item) -> None:
     errors: dict[str, Any] = {}
     if not item.image:
         errors["image"] = ["Upload the item image first."]
-    missing = {
-        d.key: ["This spec is needed to activate the item."]
-        for d in KEY_SPECS.get(item.category.name, [])
-        if d.required and d.key not in item.key_specs
-    }
-    if missing:
-        errors["key_specs"] = missing
     absent = missing_required(item.category, item.dynamic_attributes)
     if absent:
         errors["dynamic_attributes"] = absent

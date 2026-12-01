@@ -15,10 +15,11 @@ from django.db import connection
 from rest_framework.test import APIClient
 
 from audit.models import AuditEvent
-from inventory.models import Brand, Category, Item, ItemCost, ItemStatus, StockBalance
+from inventory.models import Brand, Item, ItemCost, ItemStatus, StockBalance
 from roles import constants as c
 from roles.models import UserPermission
 from stock_ledger.models import MovementType, StockMovement
+from tests import factories
 from tests.api import call, client_as
 from transfers.models import Dispatch, DispatchResolution
 from warehouse.models import GoodsReceipt
@@ -31,7 +32,7 @@ WAITING = "/api/v1/dispatches/waiting/"
 @pytest.fixture
 def items(locations: dict[str, Any]) -> dict[str, Item]:
     brand = Brand.objects.create(name="HP")
-    cat = Category.objects.get(name="Laptop")
+    cat = factories.category("Laptop")
 
     def make(sku: str, status: str = ItemStatus.ACTIVE) -> Item:
         return Item.objects.create(sku=sku, name=f"Item {sku}", category=cat, brand=brand, status=status)
@@ -63,7 +64,7 @@ def dispatch(client: APIClient, locations: Any, lines: list[tuple[Item, int]], t
 
 @pytest.fixture
 def fs_receiver(users: dict[str, Any], locations: Any) -> APIClient:
-    """Front Staff with the Receive stock grant, working at branch A."""
+    """Front Staff holding the retired Receive stock grant (CR2: it unlocks nothing), working at branch A."""
     UserPermission.objects.create(user=users["fs"], permission=c.RECEIVE_STOCK)
     client = client_as(users["fs"])
     assert call(client, "PUT", "/api/v1/working-branch/", {"branch_id": locations["a"].pk}).status_code == 200
@@ -494,7 +495,7 @@ def test_receiving_bad_input_is_a_400_and_changes_nothing(
     assert bal(locations["a"], items["x"]) == (0, 0) and bal(locations["wh"], items["x"]) == (20, 10)
 
 
-def test_only_the_destination_can_receive_and_fs_needs_the_grant(
+def test_only_the_destination_can_receive_and_fs_cannot_even_with_the_retired_grant(
     users: dict[str, Any], locations: Any, items: dict[str, Item], make_user: Any, fs_receiver: APIClient
 ) -> None:
     d = make_dispatch(users, locations, items)
@@ -510,15 +511,16 @@ def test_only_the_destination_can_receive_and_fs_needs_the_grant(
     call(plain_client, "PUT", "/api/v1/working-branch/", {"branch_id": locations["a"].pk})
     assert call(plain_client, "POST", url, body).status_code == 403  # no grant
     assert Dispatch.objects.get(pk=d["id"]).status == "in_transit"
-    # FS with the grant at the destination may; the grant works only at the working branch
+    # CR2 (M11, D12): the Receive stock grant is retired. FS cannot receive anywhere, even at the destination.
     granted_at_b = client_as(users["fs"])
     call(granted_at_b, "PUT", "/api/v1/working-branch/", {"branch_id": locations["b"].pk})
-    assert call(granted_at_b, "POST", url, body).status_code == 404  # out of scope looks like a missing id
+    assert call(granted_at_b, "POST", url, body).status_code == 403
     assert (
         call(fs_receiver, "PUT", "/api/v1/working-branch/", {"branch_id": locations["a"].pk}).status_code
         == 200
     )
-    assert call(fs_receiver, "POST", url, body).status_code == 200
+    assert call(fs_receiver, "POST", url, body).status_code == 403
+    assert Dispatch.objects.get(pk=d["id"]).status == "in_transit"
 
 
 def test_super_admin_may_receive_at_any_branch(
@@ -637,7 +639,9 @@ def test_dispatch_list_and_detail_are_scoped_to_the_branch(
         assert call(client, "GET", TRF).json()["count"] == 2
         assert call(client, "GET", TRF, {"destination_id": locations["b"].pk}).json()["count"] == 1
         assert call(client, "GET", f"{TRF}{to_b['id']}/").status_code == 200
-    for client in (client_as(users["ba"]), fs_receiver):
+    assert call(fs_receiver, "GET", TRF).status_code == 403  # M6 (CR2): Front Staff have no dispatch reads
+    assert call(fs_receiver, "GET", f"{TRF}{to_a['id']}/").status_code == 403
+    for client in (client_as(users["ba"]),):
         assert [r["id"] for r in call(client, "GET", TRF).json()["results"]] == [to_a["id"]]
         assert call(client, "GET", f"{TRF}{to_a['id']}/").json()["reference"] == to_a["reference"]
         denied = call(client, "GET", f"{TRF}{to_b['id']}/")  # OQ-30: 404, identical to a missing id

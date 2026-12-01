@@ -1,6 +1,6 @@
 from django.urls import path
 
-from inventory import category_views, import_views, stock_views, views
+from inventory import category_views, import_views, price_views, stock_views, views
 
 urlpatterns = [
     path("item-categories/", views.CategoryListView.as_view(), name="item-categories"),
@@ -33,6 +33,16 @@ urlpatterns = [
     path("items/<int:id>/status/", views.ItemStatusView.as_view(), name="item-status"),
     path("items/<int:id>/image/", views.ItemImageView.as_view(), name="item-image"),
     path("items/<int:id>/branch-availability/", stock_views.BranchAvailabilityView.as_view()),
+    path(
+        "items/<int:id>/price-overrides/",
+        price_views.BranchOverrideListView.as_view(),
+        name="price-overrides",
+    ),
+    path(
+        "items/<int:id>/price-overrides/<int:branch_id>/",
+        price_views.BranchOverrideDetailView.as_view(),
+        name="price-override-detail",
+    ),
     path("stock/movements/", stock_views.StockMovementListView.as_view(), name="stock-movements"),
     path("stock/", stock_views.StockListView.as_view(), name="stock"),
     path("costed-stock/", stock_views.CostedStockListView.as_view(), name="costed-stock"),

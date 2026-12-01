@@ -5,8 +5,10 @@ passwords from the environment (.env.example, local only); sample brands, items,
 opening stock written through the stock service (ledger and audit rows), batched like a CSV import.
 """
 
+import json
 import uuid
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 from django.conf import settings
@@ -19,6 +21,7 @@ from accounts.models import User, UserStatus
 from accounts.services import create_user
 from branches.models import Location, LocationKind
 from inventory.models import (
+    Attribute,
     Brand,
     Category,
     ImportBatch,
@@ -48,29 +51,9 @@ DEV_USERS = [
     ("CW", "Dev Central Warehouse", c.CENTRAL_WAREHOUSE, None),  # optional: skipped without its password
 ]
 OPTIONAL_KEYS = {"CW"}
-BRANDS = ["HP", "Dell", "Lenovo", "Logitech"]
-# sku, name, category, brand, price, average cost
-ITEMS = [
-    ("SKU-000001", "HP 250 G9 Laptop", "Laptop", "HP", "3500.00", "2800.0000"),
-    (
-        "SKU-000002",
-        "Dell Latitude 5420 Laptop",
-        "Laptop",
-        "Dell",
-        "4200.00",
-        "3300.0000",
-    ),
-    ("SKU-000003", "Lenovo ThinkPad T14 Laptop", "Laptop", "Lenovo", "3900.00", "3000.0000"),
-    ("SKU-000004", "HP 250 Laptop Battery", "Laptop Part", "HP", "250.00", "150.0000"),
-    (
-        "SKU-000005",
-        "Logitech M185 Wireless Mouse",
-        "Accessory",
-        "Logitech",
-        "90.00",
-        "55.0000",
-    ),
-]
+# Sample brands, categories (with attributes) and items live in a data file next to this command: a fresh
+# system has no categories (CR1, B12.2), and the dev seed makes its own.
+SEED_DATA = json.loads((Path(__file__).parent / "dev_seed_data.json").read_text(encoding="utf-8"))
 # location code -> {sku: opening quantity}
 OPENING = {
     "WH": {"SKU-000001": 20, "SKU-000002": 10, "SKU-000003": 8, "SKU-000004": 40, "SKU-000005": 100},
@@ -136,23 +119,47 @@ class Command(BaseCommand):
             users[key] = user
         return users
 
+    def _categories(self) -> dict[str, Category]:
+        categories: dict[str, Category] = {}
+        for order, spec in enumerate(SEED_DATA["categories"], start=1):
+            category, _ = Category.objects.get_or_create(
+                internal_key=spec["internal_key"], defaults={"name": spec["name"], "display_order": order}
+            )
+            for position, attr in enumerate(spec["attributes"], start=1):
+                Attribute.objects.get_or_create(
+                    category=category,
+                    internal_key=attr["internal_key"],
+                    defaults={
+                        "name": attr["name"],
+                        "data_type": attr["data_type"],
+                        "options": attr.get("options", []),
+                        "required": attr.get("required", False),
+                        "display_order": position,
+                    },
+                )
+            categories[spec["name"]] = category
+        return categories
+
     def _catalogue(self) -> dict[str, Item]:
-        brands = {n: Brand.objects.get_or_create(name=n)[0] for n in BRANDS}
+        categories = self._categories()
+        brands = {n: Brand.objects.get_or_create(name=n)[0] for n in SEED_DATA["brands"]}
         items: dict[str, Item] = {}
-        for sku, name, category, brand, price, cost in ITEMS:
+        for row in SEED_DATA["items"]:
             item, created = Item.objects.get_or_create(
-                sku=sku,
+                sku=row["sku"],
                 defaults={
-                    "name": name,
-                    "category": Category.objects.get(name=category),
-                    "brand": brands[brand],
+                    "name": row["name"],
+                    "category": categories[row["category"]],
+                    "brand": brands[row["brand"]],
                     "status": ItemStatus.ACTIVE,
                 },
             )
             if created:
-                ItemPrice.objects.create(item=item, selling_price=Decimal(price))
-                ItemCost.objects.create(item=item, average_cost=Decimal(cost))
-            items[sku] = item
+                ItemPrice.objects.create(
+                    item=item, min_price=Decimal(row["price"]), max_price=Decimal(row["price"])
+                )
+                ItemCost.objects.create(item=item, average_cost=Decimal(row["cost"]))
+            items[row["sku"]] = item
         return items
 
     def _opening_stock(self, admin: User, locations: dict[str, Location], items: dict[str, Item]) -> None:

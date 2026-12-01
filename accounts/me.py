@@ -6,6 +6,7 @@ from django.http import HttpRequest
 
 from accounts.models import User
 from branches.models import Location
+from inventory.models import Category
 from roles import constants as c
 from roles.menu import home_links_for, menu_for
 from roles.permissions import active_grants, effective_actions, working_location_id
@@ -41,6 +42,7 @@ def working_branch(user: User, request: HttpRequest) -> Location | None:
 def build_me(request: HttpRequest, user: User) -> dict[str, Any]:
     role = active_role(user)
     branch = working_branch(user, request)
+    permissions = effective_actions(user, role)
     return {
         "user": user_payload(user),
         "active_role": role,
@@ -50,7 +52,12 @@ def build_me(request: HttpRequest, user: User) -> dict[str, Any]:
         "all_branches": role == c.SUPER_ADMIN,
         "can_assign_multiple_roles": role == c.SUPER_ADMIN,
         "must_change_password": user.must_change_password,
-        "permissions": effective_actions(user, role),
+        "permissions": permissions,
         "menu": menu_for(role),
         "home_links": home_links_for(role),
+        # B12.5: empty-state hint (no category exists yet; who may create one). No category data.
+        "catalog": {
+            "has_active_category": Category.objects.filter(is_active=True).exists(),
+            "can_create_categories": "items.manage" in permissions,
+        },
     }

@@ -1,0 +1,121 @@
+{
+  "categories": [
+    {
+      "internal_key": "laptop",
+      "name": "Laptop",
+      "attributes": [
+        {
+          "internal_key": "processor",
+          "name": "Processor",
+          "data_type": "text",
+          "required": true
+        },
+        {
+          "internal_key": "ram_gb",
+          "name": "RAM (GB)",
+          "data_type": "number",
+          "required": true
+        },
+        {
+          "internal_key": "storage_gb",
+          "name": "Storage (GB)",
+          "data_type": "number",
+          "required": true
+        },
+        {
+          "internal_key": "storage_type",
+          "name": "Storage type",
+          "data_type": "select",
+          "options": [
+            "NVMe SSD",
+            "SATA SSD",
+            "HDD",
+            "eMMC"
+          ],
+          "required": true
+        },
+        {
+          "internal_key": "colour",
+          "name": "Colour",
+          "data_type": "text"
+        }
+      ]
+    },
+    {
+      "internal_key": "laptop-part",
+      "name": "Laptop Part",
+      "attributes": [
+        {
+          "internal_key": "quality_type",
+          "name": "Quality type",
+          "data_type": "select",
+          "options": [
+            "OEM",
+            "Compatible",
+            "Used"
+          ],
+          "required": true
+        }
+      ]
+    },
+    {
+      "internal_key": "accessory",
+      "name": "Accessory",
+      "attributes": [
+        {
+          "internal_key": "colour",
+          "name": "Colour",
+          "data_type": "text"
+        }
+      ]
+    }
+  ],
+  "brands": [
+    "HP",
+    "Dell",
+    "Lenovo",
+    "Logitech"
+  ],
+  "items": [
+    {
+      "sku": "SKU-000001",
+      "name": "HP 250 G9 Laptop",
+      "category": "Laptop",
+      "brand": "HP",
+      "price": "3500.00",
+      "cost": "2800.0000"
+    },
+    {
+      "sku": "SKU-000002",
+      "name": "Dell Latitude 5420 Laptop",
+      "category": "Laptop",
+      "brand": "Dell",
+      "price": "4200.00",
+      "cost": "3300.0000"
+    },
+    {
+      "sku": "SKU-000003",
+      "name": "Lenovo ThinkPad T14 Laptop",
+      "category": "Laptop",
+      "brand": "Lenovo",
+      "price": "3900.00",
+      "cost": "3000.0000"
+    },
+    {
+      "sku": "SKU-000004",
+      "name": "HP 250 Laptop Battery",
+      "category": "Laptop Part",
+      "brand": "HP",
+      "price": "250.00",
+      "cost": "150.0000"
+    },
+    {
+      "sku": "SKU-000005",
+      "name": "Logitech M185 Wireless Mouse",
+      "category": "Accessory",
+      "brand": "Logitech",
+      "price": "90.00",
+      "cost": "55.0000"
+    }
+  ]
+}

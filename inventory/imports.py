@@ -25,7 +25,16 @@ from audit.services import record_event
 from branches.models import Location, LocationKind
 from config.errors import ApiError, flatten
 from inventory import services
-from inventory.models import Brand, Category, ImportBatch, Item, ItemStatus, StockBalance
+from inventory.models import (
+    Attribute,
+    AttributeDataType,
+    Brand,
+    Category,
+    ImportBatch,
+    Item,
+    ItemStatus,
+    StockBalance,
+)
 from roles.permissions import has_action, require_action, require_location
 from roles.services import active_role
 from stock_ledger.models import Bucket, MovementType, SourceType
@@ -37,13 +46,14 @@ MAX_BYTES = 2 * 1024 * 1024
 MAX_ROWS = 5000
 MAX_QUANTITY = 1_000_000
 ITEM_COLUMNS = ["name", "category", "brand"]
-# CR1: the former fixed item fields are now attributes of the category. These columns stay accepted
-# (optional) and fill the attribute of the same key; a category without that attribute refuses the row.
-ATTRIBUTE_COLUMNS = ["subtype", "model_name", "mpn", "condition", "grade"]
 REQUIRED_COLUMNS = ["opening_quantity", "unit_cost"]
 OPTIONAL_COLUMNS = ["sku", "selling_price", "reorder_level", "bin_label"]
-COLUMNS = ITEM_COLUMNS + ATTRIBUTE_COLUMNS + REQUIRED_COLUMNS + OPTIONAL_COLUMNS
-MAX_LENGTH = {"sku": 40, "name": 200, "model_name": 120, "mpn": 80, "bin_label": 40}
+# CR1 (B11.3): any other column is the internal key of a category attribute. The header may use any key that
+# exists in some category; each row is then checked against its own category (B14.10 completes the format).
+BASE_COLUMNS = ITEM_COLUMNS + REQUIRED_COLUMNS + OPTIONAL_COLUMNS
+MAX_LENGTH = {"sku": 40, "name": 200, "bin_label": 40}
+WHOLE_SIGNED = re.compile(r"^-?\d{1,15}$")
+MULTI_SEPARATOR = ";"
 MONEY = re.compile(r"^\d{1,10}(\.\d{1,2})?$")
 WHOLE = re.compile(r"^\d{1,7}$")
 
@@ -73,7 +83,8 @@ def _parse(upload: UploadedFile) -> list[tuple[int, dict[str, str]]]:
     repeated = sorted({h for h in header if header.count(h) > 1})
     if repeated:
         raise ApiError(400, "validation_error", f"Repeated columns: {', '.join(repeated)}.", "file")
-    unknown = [h for h in header if h not in COLUMNS]
+    attribute_keys = set(Attribute.objects.values_list("internal_key", flat=True))
+    unknown = [h for h in header if h not in BASE_COLUMNS and h not in attribute_keys]
     missing = [h for h in REQUIRED_COLUMNS if h not in header]
     if unknown or missing:
         problem = (f"Unknown columns: {', '.join(unknown)}. " if unknown else "") + (
@@ -113,6 +124,36 @@ def _money(value: str, field: str) -> Decimal:
         raise ApiError(400, "validation_error", "Enter an amount.", field) from None
 
 
+def _coerce(attribute: Attribute, raw: str) -> Any:
+    """CSV cells are text: turn one into the value the attribute's data type expects."""
+    kind = attribute.data_type
+    if kind == AttributeDataType.NUMBER:
+        if not WHOLE_SIGNED.match(raw):
+            raise ApiError(400, "validation_error", "Enter a whole number.", attribute.internal_key)
+        return int(raw)
+    if kind == AttributeDataType.BOOLEAN:
+        if raw.lower() not in ("true", "false"):
+            raise ApiError(400, "validation_error", "Use true or false.", attribute.internal_key)
+        return raw.lower() == "true"
+    if kind == AttributeDataType.MULTISELECT:
+        return [part.strip() for part in raw.split(MULTI_SEPARATOR) if part.strip()]
+    return raw
+
+
+def _attribute_values(category: Category, row: dict[str, str]) -> dict[str, Any]:
+    """Cells of the attribute columns, coerced by the data type of this category's attribute of that key."""
+    schema = {a.internal_key: a for a in category.attributes.filter(is_active=True)}
+    values: dict[str, Any] = {}
+    for column, raw in row.items():
+        if column in BASE_COLUMNS or column == EXTRA or not raw:
+            continue
+        attribute = schema.get(column)
+        if attribute is None:
+            raise ApiError(400, "validation_error", "This is not an attribute of this category.", column)
+        values[column] = _coerce(attribute, raw)
+    return values
+
+
 def _lookup(row: dict[str, str]) -> dict[str, Any]:
     """Item fields of a NEW item, names resolved to ids. Errors name the column."""
     for column in ITEM_COLUMNS:
@@ -127,9 +168,7 @@ def _lookup(row: dict[str, str]) -> dict[str, Any]:
     brand = Brand.objects.filter(name__iexact=row["brand"], is_active=True).first()
     if brand is None:
         raise ApiError(400, "validation_error", "Unknown or inactive brand.", "brand")
-    attributes = {column: row[column] for column in ATTRIBUTE_COLUMNS if row.get(column)}
-    if "condition" in attributes:
-        attributes["condition"] = attributes["condition"].lower()
+    attributes = _attribute_values(category, row)
     data: dict[str, Any] = {
         "name": row["name"],
         "category_id": category.pk,
@@ -139,7 +178,11 @@ def _lookup(row: dict[str, str]) -> dict[str, Any]:
     if row.get("sku"):
         data["sku"] = row["sku"]
     if row.get("selling_price"):
-        data["selling_price"] = _money(row["selling_price"], "selling_price")
+        # Legacy single-price column (B14.10 replaces it with min and max): one price is the range min = max.
+        price = _money(row["selling_price"], "selling_price")
+        if price <= 0:
+            raise ApiError(400, "validation_error", "A price must be above 0.", "selling_price")
+        data["min_price"] = data["max_price"] = price
     return data
 
 

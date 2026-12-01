@@ -7,7 +7,8 @@ from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 
 from branches.models import Location
-from inventory.models import Brand, Category, Item, StockBalance
+from inventory.models import Brand, Item, StockBalance
+from tests import factories
 from tests.api import call, client_as
 
 GRN = "/api/v1/goods-receipts/"
@@ -20,7 +21,7 @@ def item(db: None) -> Item:
     return Item.objects.create(
         sku="SKU-MW",
         name="MW item",
-        category=Category.objects.get(name="Laptop"),
+        category=factories.category("Laptop"),
         brand=Brand.objects.create(name="HP"),
         status="active",
     )

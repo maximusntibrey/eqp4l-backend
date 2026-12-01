@@ -16,8 +16,9 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from audit.models import AuditEvent
-from inventory.models import Brand, Category, Item, StockBalance
+from inventory.models import Brand, Item, StockBalance
 from stock_ledger.models import Bucket, MovementType, StockMovement
+from tests import factories
 from tests.api import call, client_as
 from tests.test_b3_matrix import CONTRACT, METHODS, props, query_names
 from tests.test_b4_contract import first_schema
@@ -37,7 +38,7 @@ def resolve_url(line_id: int) -> str:
 @pytest.fixture
 def items(locations: dict[str, Any]) -> dict[str, Item]:
     brand = Brand.objects.create(name="HP")
-    cat = Category.objects.get(name="Laptop")
+    cat = factories.category("Laptop")
     return {
         k: Item.objects.create(
             sku=f"SKU-{k.upper()}", name=f"Item {k}", category=cat, brand=brand, status="active"
@@ -325,9 +326,13 @@ def test_activity_log_scope_filters_and_no_cost(
     }  # fmt: skip
     assert "cost" not in str(all_events).lower() and "before" not in str(all_events)
     wa_events = call(wa, "GET", ACTIVITY, {"page_size": 100}).json()["results"]
-    assert wa_events and {e["branch_id"] for e in wa_events} == {locations["wh"].pk}
+    # B14.1: scoped by the ACTING user (the Warehouse Admin's own events, the Branch Admin's own events)
+    wa_events = [e for e in wa_events if e["action"] != "user_login"] or wa_events
+    assert wa_events and {e["user_id"] for e in wa_events} == {users["wa"].pk}
+    assert {e["branch_id"] for e in wa_events} <= {locations["wh"].pk, None}
     ba_events = call(ba, "GET", ACTIVITY, {"page_size": 100}).json()["results"]
-    assert ba_events and {e["branch_id"] for e in ba_events} == {locations["a"].pk}
+    assert ba_events and {e["user_id"] for e in ba_events} == {users["ba"].pk}
+    assert {e["branch_id"] for e in ba_events} <= {locations["a"].pk, None}
     assert {"dispatch_received", "shortfall_resolved"} <= {e["action"] for e in ba_events}
     assert "user_created" not in {e["action"] for e in wa_events + ba_events}  # no-location events: SA only
     assert call(ba, "GET", ACTIVITY, {"branch_id": locations["a"].pk}).status_code == 200
@@ -381,10 +386,10 @@ def test_dashboard_low_stock_and_recent_activity_scoped(
     assert one["low_stock_count"] == 1 and len(one["recent_activity"]) == 0
     wa = call(client_as(users["wa"]), "GET", DASH).json()
     assert [r["location_name"] for r in wa["low_stock"]] == ["Central Warehouse"]
-    assert {e["branch_id"] for e in wa["recent_activity"]} == {locations["wh"].pk}
+    assert wa["recent_activity"] and {e["user_id"] for e in wa["recent_activity"]} == {users["wa"].pk}
     ba = call(client_as(users["ba"]), "GET", DASH).json()
     assert ba["low_stock_count"] == 0 and ba["low_stock"] == []
-    assert ba["recent_activity"] and {e["branch_id"] for e in ba["recent_activity"]} == {locations["a"].pk}
+    assert ba["recent_activity"] and {e["user_id"] for e in ba["recent_activity"]} == {users["ba"].pk}
     assert len(sa["recent_activity"]) <= 10
     assert "cost" not in str(sa).lower()
     assert call(client_as(users["fs"]), "GET", DASH).status_code == 403

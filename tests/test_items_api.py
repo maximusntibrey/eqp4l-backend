@@ -10,11 +10,12 @@ import pytest
 from PIL import Image
 
 from audit.models import AuditEvent
-from inventory.models import Brand, Category, Item, ItemCost, ItemStatus
+from inventory.models import Brand, Item, ItemCost, ItemStatus
 from roles import constants as c
 from roles.models import UserPermission
 from stock_ledger.models import MovementType, SourceType
 from stock_ledger.services import StockChange, post_stock_changes
+from tests import factories
 from tests.api import call, client_as
 
 ITEMS = "/api/v1/items/"
@@ -32,12 +33,12 @@ def brand(db: None) -> Brand:
 
 
 def body(brand: Brand, **over: Any) -> dict[str, Any]:
-    category = Category.objects.get(name="Laptop")
+    category = factories.laptop()
     data: dict[str, Any] = {
         "name": "HP 250 G9 i5 16GB 512GB",
         "category_id": category.pk,
         "brand_id": brand.pk,
-        "key_specs": dict(SPECS),
+        "dynamic_attributes": dict(SPECS),
     }
     data.update(over)
     return data
@@ -71,13 +72,19 @@ def make_item(client: Any, brand: Brand, **over: Any) -> dict[str, Any]:
 
 def test_categories_with_attributes_and_field_definitions_for_everyone(users: dict[str, Any]) -> None:
     for key in ("sa", "wa", "ba", "fs"):
+        assert client_as(users[key]).get("/api/v1/item-categories/").json() == []  # a fresh system has none
+    laptop = factories.laptop()
+    factories.category("Accessory")
+    for key in ("sa", "wa", "ba", "fs"):
         cats = client_as(users[key]).get("/api/v1/item-categories/").json()
-        assert [x["name"] for x in cats] == ["Laptop", "Laptop Part", "Accessory"]
-        assert all(x["attributes"] == [] and x["is_active"] for x in cats)
-    laptop = Category.objects.get(name="Laptop")
+        assert [x["name"] for x in cats] == ["Laptop", "Accessory"] and all(x["is_active"] for x in cats)
+        assert len(cats[0]["attributes"]) == len(factories.SAMPLE_ATTRIBUTES) and cats[1]["attributes"] == []
     defs = client_as(users["fs"]).get("/api/v1/item-field-definitions/", {"category_id": laptop.pk}).json()
     by_key = {d["key"]: d for d in defs}
-    assert by_key["ram_gb"]["in_key_specs"] is True and by_key["ram_gb"]["required"] is True
+    # the definitions come from the category's attributes (B11.3); nothing is stored inside key_specs any more
+    assert by_key["ram_gb"]["type"] == "integer" and by_key["ram_gb"]["required"] is True
+    assert by_key["storage_type"]["type"] == "choice" and by_key["storage_type"]["choices"][0] == "NVMe SSD"
+    assert not any(d["in_key_specs"] for d in defs)
     assert by_key["name"]["in_key_specs"] is False
     assert call(client_as(users["fs"]), "GET", "/api/v1/item-field-definitions/").status_code == 400
     assert (
@@ -103,7 +110,9 @@ def test_sa_and_wa_create_a_draft_with_a_generated_sku(
     created = make_item(client_as(users[role]), brand)
     assert created["status"] == "draft" and created["sku"].startswith("SKU-") and len(created["sku"]) == 10
     assert created["average_cost"] is None and created["warnings"] == [] and created["selling_price"] is None
-    assert created["key_specs"] == SPECS and created["brand_name"] == "HP" and created["image_url"] is None
+    assert created["min_price"] is None and created["max_price"] is None
+    assert created["dynamic_attributes"] == SPECS and created["key_specs"] == {}
+    assert created["brand_name"] == "HP" and created["image_url"] is None
     second = make_item(client_as(users[role]), brand, name="Another")
     assert int(second["sku"][4:]) == int(created["sku"][4:]) + 1
     event = AuditEvent.objects.get(action="item_created", target_ref=created["sku"])
@@ -153,16 +162,18 @@ def test_missing_required_field_is_a_validation_error(
         ({"name": "   "}, "name"),
         ({"category_id": 9999}, "category_id"),
         ({"brand_id": 9999}, "brand_id"),
-        ({"selling_price": "-1.00"}, "selling_price"),
-        ({"selling_price": "10.001"}, "selling_price"),
-        ({"key_specs": {"ram_gb": "lots"}}, "key_specs.ram_gb"),
-        ({"key_specs": {"ram_gb": True}}, "key_specs.ram_gb"),
-        ({"key_specs": {"storage_type": "Tape"}}, "key_specs.storage_type"),
-        ({"key_specs": {"colour": "x" * 201}}, "key_specs.colour"),
-        ({"key_specs": {"screen_size_in": "wide"}}, "key_specs.screen_size_in"),
-        ({"key_specs": {"touchscreen": "yes"}}, "key_specs.touchscreen"),
-        ({"key_specs": {"made_up": 1}}, "key_specs.made_up"),
-        ({"key_specs": ["ram_gb"]}, "key_specs"),
+        ({"min_price": "-1.00", "max_price": "5.00"}, "min_price"),
+        ({"min_price": "1.001", "max_price": "5.00"}, "min_price"),
+        ({"min_price": "6.00", "max_price": "5.00"}, "min_price"),
+        ({"selling_price": "10.00"}, "selling_price"),  # read-only alias of max_price now
+        ({"dynamic_attributes": {"ram_gb": "lots"}}, "dynamic_attributes.ram_gb"),
+        ({"dynamic_attributes": {"ram_gb": True}}, "dynamic_attributes.ram_gb"),
+        ({"dynamic_attributes": {"storage_type": "Tape"}}, "dynamic_attributes.storage_type"),
+        ({"dynamic_attributes": {"colour": "x" * 201}}, "dynamic_attributes.colour"),
+        ({"dynamic_attributes": {"screen_size_in": "wide"}}, "dynamic_attributes.screen_size_in"),
+        ({"dynamic_attributes": {"touchscreen": "yes"}}, "dynamic_attributes.touchscreen"),
+        ({"dynamic_attributes": {"made_up": 1}}, "dynamic_attributes.made_up"),
+        ({"dynamic_attributes": ["ram_gb"]}, "dynamic_attributes"),
     ],
 )
 def test_bad_input_gets_the_standard_error(
@@ -175,11 +186,14 @@ def test_bad_input_gets_the_standard_error(
     assert Item.objects.count() == 0
 
 
-def test_key_specs_decimal_and_empty_values(users: dict[str, Any], brand: Brand) -> None:
+def test_attribute_decimal_and_empty_values(users: dict[str, Any], brand: Brand) -> None:
     created = make_item(
-        client_as(users["sa"]), brand, key_specs={**SPECS, "screen_size_in": 15.6, "colour": "", "os": None}
+        client_as(users["sa"]),
+        brand,
+        dynamic_attributes={**SPECS, "screen_size_in": 15.6, "colour": "", "os": None},
     )
-    assert created["key_specs"]["screen_size_in"] == "15.6" and "colour" not in created["key_specs"]
+    values = created["dynamic_attributes"]
+    assert values["screen_size_in"] == "15.6" and "colour" not in values and "os" not in values
 
 
 def test_deactivated_brand_cannot_be_chosen_for_a_new_item(users: dict[str, Any], brand: Brand) -> None:
@@ -199,18 +213,25 @@ def test_near_duplicate_name_and_model_is_a_warning_not_a_block(users: dict[str,
 # ---- selling price (row 16, OQ-21) ----
 
 
-def test_selling_price_needs_super_admin_or_manage_prices(users: dict[str, Any], brand: Brand) -> None:
-    wa = client_as(users["wa"])
-    denied = call(wa, "POST", ITEMS, body(brand, selling_price="3500.00"))
-    assert denied.status_code == 403 and denied.json()["code"] == "permission_denied"
-    assert Item.objects.count() == 0
-    sa_item = make_item(client_as(users["sa"]), brand, selling_price="3500.5")
-    assert sa_item["selling_price"] == "3500.50"
-    wa_item = make_item(wa, brand, name="No price")
-    assert call(wa, "PATCH", f"{ITEMS}{wa_item['id']}/", {"selling_price": "10.00"}).status_code == 403
-    UserPermission.objects.create(user=users["wa"], permission=c.MANAGE_PRICES)
-    granted = call(wa, "PATCH", f"{ITEMS}{wa_item['id']}/", {"selling_price": "10.00"})
-    assert granted.status_code == 200 and granted.json()["selling_price"] == "10.00"
+def test_the_price_range_is_set_by_super_admin_and_warehouse_admin_by_role(
+    users: dict[str, Any], brand: Brand
+) -> None:
+    """CR2 (M2): WA holds the range action by role; BA and FS never do, grant or no grant (D12)."""
+    wa, sa = client_as(users["wa"]), client_as(users["sa"])
+    wa_item = make_item(wa, brand, min_price="3000.00", max_price="3500.00")
+    assert wa_item["max_price"] == "3500.00" and wa_item["selling_price"] == "3500.00"
+    sa_item = make_item(sa, brand, name="SA item", min_price="10.00", max_price="3500.5")
+    assert sa_item["selling_price"] == "3500.50" and sa_item["min_price"] == "10.00"
+    plain = make_item(wa, brand, name="No price")
+    assert (
+        call(wa, "PATCH", f"{ITEMS}{plain['id']}/", {"min_price": "10.00", "max_price": "20.00"}).status_code
+        == 200
+    )
+    UserPermission.objects.create(user=users["ba"], permission=c.MANAGE_PRICES)
+    for key in ("ba", "fs"):
+        client = client_as(users[key])
+        assert call(client, "POST", ITEMS, body(brand, min_price="1.00", max_price="2.00")).status_code == 403
+        assert call(client, "PATCH", f"{ITEMS}{plain['id']}/", {"max_price": "30.00"}).status_code == 403
 
 
 # ---- idempotency (FIX-1) ----
@@ -275,7 +296,7 @@ def test_cost_is_never_on_items_and_only_sa_wa_read_costed_items(users: dict[str
 def test_list_search_filters_and_pagination(users: dict[str, Any], brand: Brand) -> None:
     sa = client_as(users["sa"])
     dell = Brand.objects.create(name="Dell")
-    part = Category.objects.get(name="Laptop Part")
+    part = factories.category("Laptop Part")
     a = make_item(sa, brand)
     b = make_item(sa, dell, name="Dell Latitude")
     make_item(
@@ -283,7 +304,7 @@ def test_list_search_filters_and_pagination(users: dict[str, Any], brand: Brand)
         brand,
         name="Battery",
         category_id=part.pk,
-        key_specs={},
+        dynamic_attributes={},
     )
     Item.objects.filter(pk=a["id"]).update(status=ItemStatus.ACTIVE)
     ba = client_as(users["ba"])
@@ -309,17 +330,19 @@ def test_edit_audits_before_and_after_and_validates(users: dict[str, Any], brand
     sa = client_as(users["wa"])
     created = make_item(sa, brand)
     url = f"{ITEMS}{created['id']}/"
-    changed = call(sa, "PATCH", url, {"name": "Renamed", "description": "Nice", "key_specs": {"ram_gb": 32}})
+    changed = call(
+        sa, "PATCH", url, {"name": "Renamed", "description": "Nice", "dynamic_attributes": {"ram_gb": 32}}
+    )
     assert changed.status_code == 200 and changed.json()["name"] == "Renamed"
-    assert changed.json()["key_specs"] == {"ram_gb": 32} and "warnings" in changed.json()
+    assert changed.json()["dynamic_attributes"] == {"ram_gb": 32} and "warnings" in changed.json()
     event = AuditEvent.objects.get(action="item_updated", target_ref=created["sku"])
     assert event.before_values["name"] != "Renamed" and event.after_values["name"] == "Renamed"  # type: ignore[index]
-    assert call(sa, "PATCH", url, {"key_specs": {"ram_gb": "x"}}).status_code == 400
+    assert call(sa, "PATCH", url, {"dynamic_attributes": {"ram_gb": "x"}}).status_code == 400
     assert call(sa, "PATCH", f"{ITEMS}99999/", {"name": "X"}).status_code == 404
-    other = Category.objects.get(name="Accessory")
+    other = factories.category("Accessory")
     ok = call(sa, "PATCH", url, {"category_id": other.pk})
     assert (
-        ok.status_code == 200 and ok.json()["key_specs"] == {}
+        ok.status_code == 200 and ok.json()["dynamic_attributes"] == {}
     )  # the old category's specs do not carry over
 
 
@@ -371,17 +394,17 @@ def test_activation_needs_the_image_and_required_specs_then_discontinue_is_final
     users: dict[str, Any], brand: Brand
 ) -> None:
     wa = client_as(users["wa"])
-    created = make_item(wa, brand, key_specs={"processor": "Core i5"})
+    created = make_item(wa, brand, dynamic_attributes={"processor": "Core i5"})
     url = f"{ITEMS}{created['id']}/status/"
     refused = call(wa, "POST", url, {"status": "active"})
     fields = {e["field"] for e in refused.json()["errors"]}
     assert refused.status_code == 400 and fields == {
         "image",
-        "key_specs.ram_gb",
-        "key_specs.storage_gb",
-        "key_specs.storage_type",
+        "dynamic_attributes.ram_gb",
+        "dynamic_attributes.storage_gb",
+        "dynamic_attributes.storage_type",
     }
-    call(wa, "PATCH", f"{ITEMS}{created['id']}/", {"key_specs": SPECS})
+    call(wa, "PATCH", f"{ITEMS}{created['id']}/", {"dynamic_attributes": SPECS})
     assert upload(wa, created["id"], png()).status_code == 200
     active = call(wa, "POST", url, {"status": "active"})
     assert (
@@ -502,23 +525,26 @@ def test_brand_add_rename_deactivate_reactivate(users: dict[str, Any]) -> None:
     assert AuditEvent.objects.filter(action="brand_updated").count() == 3
 
 
-def test_patch_key_specs_replaces_the_object(users: dict[str, Any], brand: Brand) -> None:
+def test_patch_attributes_replaces_the_object(users: dict[str, Any], brand: Brand) -> None:
     wa = client_as(users["wa"])
     new = make_item(wa, brand)
     url = f"{ITEMS}{new['id']}/"
-    assert call(wa, "PATCH", url, {"key_specs": {"ram_gb": 8}}).json()["key_specs"] == {
+    assert call(wa, "PATCH", url, {"dynamic_attributes": {"ram_gb": 8}}).json()["dynamic_attributes"] == {
         "ram_gb": 8
     }  # not merged
-    assert call(wa, "PATCH", url, {"name": "Only name"}).json()["key_specs"] == {"ram_gb": 8}  # omitted: kept
+    assert call(wa, "PATCH", url, {"name": "Only name"}).json()["dynamic_attributes"] == {
+        "ram_gb": 8
+    }  # omitted: kept
 
 
-def test_me_exposes_the_set_price_permission(users: dict[str, Any]) -> None:
+def test_me_exposes_the_set_price_permission_by_role(users: dict[str, Any]) -> None:
     def perms(key: str) -> list[str]:
         return client_as(users[key]).get("/api/v1/auth/me/").json()["permissions"]
 
-    assert "prices.manage" in perms("sa") and "prices.manage" not in perms("wa")
-    UserPermission.objects.create(user=users["wa"], permission=c.MANAGE_PRICES)
-    assert "prices.manage" in perms("wa")
+    assert "prices.manage" in perms("sa") and "prices.manage" in perms("wa")  # M2: both by role
+    assert "prices.manage" not in perms("ba") and "prices.manage" not in perms("fs")
+    UserPermission.objects.create(user=users["ba"], permission=c.MANAGE_PRICES)
+    assert "prices.manage" not in perms("ba")  # the per-person grant is retired (D12)
 
 
 # ---- end-of-day review fixes (FIX-38, FIX-40)

@@ -77,7 +77,9 @@ def test_an_oversized_total_is_a_400_not_a_server_error(
     locations: Any,
     items: dict[str, Any],
 ) -> None:
-    ItemPrice.objects.filter(item=items["x"]).update(selling_price=Decimal("9999999999.99"))
+    ItemPrice.objects.filter(item=items["x"]).update(
+        min_price=Decimal("9999999999.99"), max_price=Decimal("9999999999.99")
+    )
     stock(locations["a"], items["x"], 5)
     ba = client_as(users["ba"])
     response = sell(ba, [(items["x"], 5)])

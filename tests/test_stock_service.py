@@ -10,9 +10,10 @@ from django.db import connection
 
 from audit.models import AuditEvent
 from config.errors import ApiError
-from inventory.models import Brand, Category, Item, StockBalance
+from inventory.models import Brand, Item, StockBalance
 from stock_ledger.models import Bucket, MovementType, SourceType, StockMovement
 from stock_ledger.services import StockChange, post_stock_changes
+from tests import factories
 
 
 @pytest.fixture
@@ -21,7 +22,7 @@ def item(db: None) -> Item:
     return Item.objects.create(
         sku="SKU-T1",
         name="Test Laptop",
-        category=Category.objects.get(name="Laptop"),
+        category=factories.category("Laptop"),
         brand=brand,
     )
 

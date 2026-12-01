@@ -3,9 +3,10 @@
 from decimal import Decimal
 from typing import Any
 
-from inventory.models import Brand, Category, Item, ItemCost, ItemPrice, StockBalance
+from inventory.models import Brand, Item, ItemCost, ItemPrice, StockBalance
 from sales.models import Sale
 from stock_ledger.models import StockMovement
+from tests import factories
 from tests.api import call, client_as
 
 GRN = "/api/v1/goods-receipts/"
@@ -21,7 +22,7 @@ def stock_row(location: Any, item: Item) -> tuple[int, int]:
 def test_mvp_happy_path_receipt_dispatch_branch_receive_sale_and_find(
     users: dict[str, Any], locations: Any
 ) -> None:
-    category = Category.objects.get(name="Laptop")
+    category = factories.category("Laptop")
     item = Item.objects.create(
         sku="SKU-HAPPY",
         name="HP Pavilion Happy",
@@ -30,7 +31,7 @@ def test_mvp_happy_path_receipt_dispatch_branch_receive_sale_and_find(
         brand=Brand.objects.create(name="HP"),
         status="active",
     )
-    ItemPrice.objects.create(item=item, selling_price=Decimal("1250.00"))
+    ItemPrice.objects.create(item=item, min_price=Decimal("1250.00"), max_price=Decimal("1250.00"))
 
     warehouse = client_as(users["wa"])
     receipt = call(
@@ -88,7 +89,7 @@ def test_mvp_happy_path_receipt_dispatch_branch_receive_sale_and_find(
 
 
 def test_permission_isolation_across_workflows(users: dict[str, Any], locations: Any) -> None:
-    category = Category.objects.get(name="Laptop")
+    category = factories.category("Laptop")
     item = Item.objects.create(
         sku="SKU-ISOLATE",
         name="Isolation Laptop",
@@ -97,7 +98,7 @@ def test_permission_isolation_across_workflows(users: dict[str, Any], locations:
         brand=Brand.objects.create(name="ISO"),
         status="active",
     )
-    ItemPrice.objects.create(item=item, selling_price=Decimal("100.00"))
+    ItemPrice.objects.create(item=item, min_price=Decimal("100.00"), max_price=Decimal("100.00"))
 
     warehouse = client_as(users["wa"])
     receipt = call(
@@ -125,7 +126,7 @@ def test_permission_isolation_across_workflows(users: dict[str, Any], locations:
     assert pick.status_code == 200
     assert front_staff.get("/api/v1/stock/", {"location_id": locations["b"].pk}).status_code == 403
     assert front_staff.get(SALES, {"branch": locations["b"].pk}).status_code == 403
-    assert front_staff.get(f"{TRF}{dispatch.json()['id']}/").status_code == 404
+    assert front_staff.get(f"{TRF}{dispatch.json()['id']}/").status_code == 403  # M6 (CR2): no dispatch reads
     assert call(front_staff, "POST", SALES, {"payment_method": "cash", "lines": []}).status_code == 400
 
     branch_a_admin = client_as(users["ba"])

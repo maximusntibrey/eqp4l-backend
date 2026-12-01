@@ -10,9 +10,10 @@ import yaml
 from django.core.management import call_command
 from rest_framework.test import APIClient
 
-from inventory.models import Brand, Category, Item, ItemPrice, ItemStatus
+from inventory.models import Brand, Item, ItemPrice, ItemStatus
 from stock_ledger.models import Bucket, MovementType, SourceType
 from stock_ledger.services import StockChange, post_stock_changes
+from tests import factories
 from tests.api import call, client_as
 from tests.test_b3_matrix import CONTRACT, METHODS, props, query_names
 from tests.test_b4_contract import first_schema
@@ -26,12 +27,12 @@ def laptop(locations: Any) -> Item:
     item = Item.objects.create(
         sku="SKU-L",
         name="HP EliteBook 840",
-        category=Category.objects.get(name="Laptop"),
+        category=factories.category("Laptop"),
         brand=Brand.objects.create(name="HP"),
         status=ItemStatus.ACTIVE,
         dynamic_attributes={"model_name": "840 G8"},
     )
-    ItemPrice.objects.create(item=item, selling_price=Decimal("3500.00"))
+    ItemPrice.objects.create(item=item, min_price=Decimal("3500.00"), max_price=Decimal("3500.00"))
     return item
 
 

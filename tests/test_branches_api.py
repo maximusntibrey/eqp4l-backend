@@ -11,6 +11,7 @@ from rest_framework.test import APIClient
 
 from audit.models import AuditEvent
 from branches.models import Location
+from tests import factories
 from tests.api import call, client_as
 
 pytestmark = pytest.mark.django_db
@@ -158,7 +159,7 @@ def test_branch_may_become_a_warehouse_and_empty_warehouse_may_become_a_branch(
 def test_type_change_warehouse_to_branch_refused_with_stock_receipts_or_dispatches(
     users: dict[str, Any], locations: Any
 ) -> None:
-    from inventory.models import Brand, Category, Item, StockBalance
+    from inventory.models import Brand, Item, StockBalance
     from transfers.models import Dispatch
     from warehouse.models import GoodsReceipt
 
@@ -167,7 +168,7 @@ def test_type_change_warehouse_to_branch_refused_with_stock_receipts_or_dispatch
     w_grn = Location.objects.create(kind="warehouse", code="W5", name="With GRN")
     w_disp = Location.objects.create(kind="warehouse", code="W6", name="With dispatch")
     item = Item.objects.create(
-        sku="S1", name="I", category=Category.objects.get(name="Laptop"), brand=Brand.objects.create(name="B")
+        sku="S1", name="I", category=factories.category("Laptop"), brand=Brand.objects.create(name="B")
     )
     StockBalance.objects.create(location=w_stock, item=item, on_hand=1)
     GoodsReceipt.objects.create(

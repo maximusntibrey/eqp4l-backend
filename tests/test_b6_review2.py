@@ -9,8 +9,9 @@ from typing import Any
 import pytest
 from django.db import connection, transaction
 
-from inventory.models import Brand, Category, Item, ItemCost, ItemPrice, ItemStatus, StockBalance
+from inventory.models import Brand, Item, ItemCost, ItemPrice, ItemStatus, StockBalance
 from sales.models import SaleLine
+from tests import factories
 from tests.api import call, client_as
 from tests.test_b6_import import nothing_written, send
 from tests.test_b6_sales import sell, stock
@@ -18,7 +19,7 @@ from tests.test_b6_sales import sell, stock
 
 @pytest.fixture
 def two_items(locations: Any) -> tuple[Item, Item]:
-    brand, cat = Brand.objects.create(name="HP"), Category.objects.get(name="Laptop")
+    brand, cat = Brand.objects.create(name="HP"), factories.category("Laptop")
     made = [
         Item.objects.create(sku=s, name=s, category=cat, brand=brand, status=ItemStatus.ACTIVE)
         for s in ("SKU-A", "SKU-B")
@@ -87,7 +88,7 @@ def test_a_sale_waiting_for_a_cost_change_snapshots_the_new_cost(
     users: dict[str, Any], locations: Any, two_items: tuple[Item, Item]
 ) -> None:
     a, _ = two_items
-    ItemPrice.objects.create(item=a, selling_price=Decimal("500.00"))
+    ItemPrice.objects.create(item=a, min_price=Decimal("500.00"), max_price=Decimal("500.00"))
     stock(locations["a"], a, 5, "100.0000")
     ba = client_as(users["ba"])
     locked, release = threading.Event(), threading.Event()
@@ -131,6 +132,7 @@ def test_a_repeated_column_name_is_refused(users: dict[str, Any], locations: Any
 
 def test_a_row_with_extra_cells_is_a_row_error(users: dict[str, Any], locations: Any) -> None:
     Brand.objects.create(name="HP")
+    factories.category("Accessory")
     header = "sku,name,category,brand,opening_quantity,unit_cost"
     good = ",Cable2,Accessory,HP,1,2.00\n"
     text = f"{header}\n,Cable,Accessory,HP,1,2.00,oops\n{good}"

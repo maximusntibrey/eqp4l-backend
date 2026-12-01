@@ -168,6 +168,30 @@ def first(parsed: Any, **match: Any) -> dict[str, Any] | None:
     return None
 
 
+def make_category(s: Smoke, tag: str) -> dict[str, Any] | None:
+    status, made = s.call(
+        "POST",
+        "/api/v1/categories/",
+        {"internal_key": f"smoke-{tag}", "name": f"Smoke {tag}"},
+        expect_refusal_ok=False,
+    )
+    if status != 201:
+        return None
+    s.call(
+        "POST",
+        f"/api/v1/categories/{made['id']}/attributes/",
+        {"internal_key": "note", "name": "Note", "data_type": "text"},
+        expect_refusal_ok=False,
+    )
+    _, fresh = s.call("GET", f"/api/v1/categories/{made['id']}/")
+    return dict(fresh) if isinstance(fresh, dict) else made
+
+
+def make_brand(s: Smoke, tag: str) -> dict[str, Any] | None:
+    status, made = s.call("POST", "/api/v1/brands/", {"name": f"Smoke {tag}"}, expect_refusal_ok=False)
+    return dict(made) if status == 201 else None
+
+
 def cycles(s: Smoke) -> None:
     tag = uuid.uuid4().hex[:6]
     _, me = s.call("GET", "/api/v1/auth/me/")
@@ -179,12 +203,18 @@ def cycles(s: Smoke) -> None:
         s.call("PUT", "/api/v1/working-branch/", {"branch_id": shop["id"]})
     _, categories = s.call("GET", "/api/v1/categories/")
     _, brands = s.call("GET", "/api/v1/brands/")
-    category = categories[0] if isinstance(categories, list) and categories else None
-    brand = first(brands)
+    category = first(categories, is_active=True) if isinstance(categories, list) else None
+    brand = first(brands, is_active=True)
+    if "items.manage" in permissions:
+        # a fresh system has no categories or brands (B12.2): the smoke run makes its own, once
+        category = category or make_category(s, tag)
+        brand = brand or make_brand(s, tag)
     if category:
         s.call("GET", f"/api/v1/item-field-definitions/?category_id={category['id']}")
     if "items.manage" in permissions and category and brand:
-        specs = {"processor": "Core i5", "ram_gb": 16, "storage_gb": 512, "storage_type": "NVMe SSD"}
+        values = (
+            {"note": f"smoke {tag}"} if first(category.get("attributes", []), internal_key="note") else {}
+        )
         status, item = s.call(
             "POST",
             "/api/v1/items/",
@@ -192,7 +222,7 @@ def cycles(s: Smoke) -> None:
                 "name": f"Smoke {tag}",
                 "category_id": category["id"],
                 "brand_id": brand["id"],
-                "key_specs": specs,
+                "dynamic_attributes": values,
             },
             expect_refusal_ok=False,
         )
@@ -291,9 +321,10 @@ def cycles(s: Smoke) -> None:
                 {"reason": "api-smoke"},
                 expect_refusal_ok=False,
             )
-    if "items.import" in permissions and warehouse:
+    if "items.import" in permissions and warehouse and category and brand:
         header = "sku,name,category,brand,opening_quantity,unit_cost"
-        csv = f"{header}\n,Smoke import {tag},Laptop,HP,1,1.00\n".encode()
+        row = f",Smoke import {tag},{category['name']},{brand['name']},1,1.00"
+        csv = f"{header}\n{row}\n".encode()
         s.call(
             "POST",
             "/api/v1/item-imports/",

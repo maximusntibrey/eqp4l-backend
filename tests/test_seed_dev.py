@@ -10,7 +10,7 @@ from django.core.management.base import CommandError
 from accounts.models import User, UserStatus
 from audit.models import AuditEvent
 from branches.models import Location
-from inventory.models import Item, ItemPrice, StockBalance
+from inventory.models import Attribute, Category, Item, ItemPrice, StockBalance
 from stock_ledger.models import StockMovement
 
 PASSWORDS = {
@@ -41,6 +41,9 @@ def test_seed_creates_expected_rows(seed_env: Any) -> None:
     assert "SA-0001 (SA)" in out and "seed_dev: done" in out
     assert Location.objects.count() == 4
     assert Item.objects.count() == 5 and ItemPrice.objects.count() == 5
+    # B12.2: the dev seed makes its own categories and attributes (a fresh system has none)
+    assert Category.objects.count() == 3 and Attribute.objects.filter(required=True).exists()
+    assert all(item.category.is_active for item in Item.objects.select_related("category"))
     users = {u.login_id: u for u in User.objects.all()}
     assert set(users) == {"SA-0001", "USR-0001", "USR-0002", "USR-0003"}
     assert all(u.status == UserStatus.ACTIVE and not u.must_change_password for u in users.values())
@@ -55,6 +58,7 @@ def test_seed_is_idempotent(seed_env: Any) -> None:
     counts = (User.objects.count(), StockMovement.objects.count(), AuditEvent.objects.count())
     balances = list(StockBalance.objects.order_by("id").values_list("on_hand", flat=True))
     run_seed()
+    assert Category.objects.count() == 3
     assert (User.objects.count(), StockMovement.objects.count(), AuditEvent.objects.count()) == counts
     assert list(StockBalance.objects.order_by("id").values_list("on_hand", flat=True)) == balances
 

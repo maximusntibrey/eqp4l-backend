@@ -4,14 +4,15 @@ from time import monotonic
 
 from rest_framework.test import APIClient
 
-from inventory.models import Brand, Category, Item
+from inventory.models import Brand, Item
+from tests import factories
 from tests.api import client_as
 
 
 def test_search_and_product_list_complete_within_two_seconds(
     users: dict[str, object], locations: dict[str, object]
 ) -> None:
-    category = Category.objects.get(name="Laptop")
+    category = factories.category("Laptop")
     brand = Brand.objects.create(name="Performance")
     items = [
         Item.objects.create(

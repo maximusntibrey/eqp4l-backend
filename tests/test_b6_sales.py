@@ -16,10 +16,11 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from audit.models import AuditEvent
-from inventory.models import Brand, Category, Item, ItemCost, ItemPrice, ItemStatus, StockBalance
+from inventory.models import Brand, Item, ItemCost, ItemPrice, ItemStatus, StockBalance
 from sales.models import Sale, SaleCancellation, SaleLine, SaleStatus
 from stock_ledger.models import Bucket, MovementType, SourceType, StockMovement
 from stock_ledger.services import StockChange, post_stock_changes
+from tests import factories
 from tests.api import call, client_as
 
 SALES = "/api/v1/sales/"
@@ -55,12 +56,12 @@ def bal(location: Any, item: Item) -> tuple[int, int]:
 @pytest.fixture
 def items(locations: dict[str, Any]) -> dict[str, Item]:
     brand = Brand.objects.create(name="HP")
-    cat = Category.objects.get(name="Laptop")
+    cat = factories.category("Laptop")
 
     def make(sku: str, price: str | None, status: str = ItemStatus.ACTIVE) -> Item:
         item = Item.objects.create(sku=sku, name=f"Item {sku}", category=cat, brand=brand, status=status)
         if price is not None:
-            ItemPrice.objects.create(item=item, selling_price=Decimal(price))
+            ItemPrice.objects.create(item=item, min_price=Decimal(price), max_price=Decimal(price))
         return item
 
     return {
@@ -140,7 +141,7 @@ def test_the_price_comes_from_the_price_list_never_from_the_client(
     }
     response = call(shop["fs"], "POST", SALES, body)
     assert response.status_code == 201 and response.json()["total"] == "250.50"
-    ItemPrice.objects.filter(item=items["x"]).update(selling_price=Decimal("300.00"))
+    ItemPrice.objects.filter(item=items["x"]).update(min_price=Decimal("300.00"), max_price=Decimal("300.00"))
     assert sell(shop["fs"], [(items["x"], 1)]).json()["total"] == "300.00"
     first = SaleLine.objects.order_by("id").first()
     assert first is not None and first.unit_price == Decimal("250.50")  # the old sale keeps its price
@@ -254,7 +255,8 @@ def test_an_item_without_a_price_cannot_be_sold_until_it_has_one(
     assert response.status_code == 400 and "no selling price" in response.json()["message"]
     assert response.json()["errors"][0]["field"] == "lines[0].item_id"
     assert bal(locations["a"], items["noprice"]) == (5, 0)
-    ItemPrice.objects.create(item=items["noprice"], selling_price=Decimal("0.00"))  # a zero price is a price
+    # B12.8: a price is a range with 0 < min, so the smallest price there can be is 0.01
+    ItemPrice.objects.create(item=items["noprice"], min_price=Decimal("0.01"), max_price=Decimal("0.01"))
     assert sell(shop["fs"], [(items["noprice"], 1)]).status_code == 201
 
 

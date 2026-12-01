@@ -17,8 +17,9 @@ from accounts.serializers import ErrorSerializer
 from config.errors import ApiError
 from config.idempotency import idempotent
 from inventory import services
-from inventory.catalog import definitions_for
+from inventory.category_services import field_definitions
 from inventory.models import Brand, Category, Item
+from inventory.pricing import effective_ranges
 from inventory.serializers import (
     BrandSerializer,
     BrandWriteSerializer,
@@ -32,7 +33,7 @@ from inventory.serializers import (
     ItemWriteSerializer,
     StatusSerializer,
 )
-from roles.permissions import action_permissions
+from roles.permissions import action_permissions, has_action, working_location_id
 
 ERROR = OpenApiResponse(ErrorSerializer)
 IDEMPOTENCY = OpenApiParameter("Idempotency-Key", OpenApiTypes.UUID, OpenApiParameter.HEADER, required=True)
@@ -112,6 +113,21 @@ class BrandDetailView(APIView):
         return idempotent(request, work)
 
 
+def price_context(request: Request, item_ids: list[int]) -> dict[str, Any]:
+    """Serializer context for role-aware prices.
+
+    A caller without `prices.view_all_ranges` (BA, FS) is shown the effective price of their working branch
+    (override, else base). SA and WA see the base range here and manage overrides through price-overrides.
+    """
+    user = cast(User, request.user)
+    if has_action(user, "prices.view_all_ranges"):
+        return {}
+    location_id = working_location_id(user, request.session)
+    if location_id is None:
+        return {}
+    return {"effective": effective_ranges(item_ids, location_id)}
+
+
 class FieldDefinitionListView(APIView):
     permission_classes = action_permissions("items.view")
 
@@ -126,7 +142,7 @@ class FieldDefinitionListView(APIView):
         category = Category.objects.filter(pk=raw).first() if raw.isdigit() else None
         if category is None:
             raise ApiError(400, "validation_error", "Choose a category.", "category_id")
-        return Response(FieldDefinitionSerializer(definitions_for(category.name), many=True).data)
+        return Response(FieldDefinitionSerializer(field_definitions(category), many=True).data)
 
 
 class _ItemListBase(generics.GenericAPIView[Item]):
@@ -136,8 +152,9 @@ class _ItemListBase(generics.GenericAPIView[Item]):
     def list_items(self, request: Request) -> Response:
         query = ItemQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
-        page = self.paginate_queryset(services.search_items(query.validated_data))
-        return self.get_paginated_response(self.get_serializer(page, many=True).data)
+        page: Any = self.paginate_queryset(services.search_items(query.validated_data))
+        context = {**self.get_serializer_context(), **price_context(request, [row.pk for row in page or []])}
+        return self.get_paginated_response(self.get_serializer_class()(page, many=True, context=context).data)
 
 
 class ItemListCreateView(_ItemListBase):
@@ -214,7 +231,8 @@ class ItemDetailView(APIView):
         responses={200: ItemSerializer, 401: ERROR, 404: ERROR},
     )
     def get(self, request: Request, id: int) -> Response:
-        return Response(ItemSerializer(get_object_or_404(services.item_queryset(), pk=id)).data)
+        item = get_object_or_404(services.item_queryset(), pk=id)
+        return Response(ItemSerializer(item, context=price_context(request, [item.pk])).data)
 
     @extend_schema(
         operation_id="itemsUpdate",

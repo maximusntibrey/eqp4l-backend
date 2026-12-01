@@ -5,10 +5,11 @@ from typing import Any
 
 import pytest
 
-from inventory.models import Brand, Category, Item, ItemCost
+from inventory.models import Brand, Item, ItemCost
 from inventory.services import money
 from stock_ledger.models import MovementType, SourceType
 from stock_ledger.services import StockChange, post_stock_changes
+from tests import factories
 from tests.api import call, client_as
 
 STOCK = "/api/v1/stock/"
@@ -18,7 +19,7 @@ COSTED = "/api/v1/costed-stock/"
 @pytest.fixture
 def world(locations: dict[str, Any]) -> dict[str, Any]:
     brand = Brand.objects.create(name="HP")
-    category = Category.objects.get(name="Laptop")
+    category = factories.category("Laptop")
     laptop = Item.objects.create(
         sku="SKU-A",
         name="HP Laptop",
