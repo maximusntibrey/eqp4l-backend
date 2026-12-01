@@ -1,8 +1,10 @@
 # SKILLS.md: Technical Reference for the Inventory & Warehouse System
 
-> **Document set.** [README](README.md) · [1 Overview and Sprints](1-Overview-and-Sprints.md) · [2 Frontend](2-Frontend-Requirements.md) · [3 Backend](3-Backend-Requirements.md) · [4 DevOps](4-DevOps-Requirements.md) · [TASKS](TASKS.md) · [SKILLS](SKILLS.md) · [Gaps and actions](PROJECT_GAPS_AND_ACTIONS.md). Background only: [5 Detailed Requirements](5-Detailed-Requirements.md), [6 Functional Workflow Specification](6-Functional-Workflow-Specification.md).
+> **Document set.** [README](README.md) · [1 Overview and Sprints](1-Overview-and-Sprints.md) · [2 Frontend](2-Frontend-Requirements.md) · [3 Backend](3-Backend-Requirements.md) · [4 DevOps](4-DevOps-Requirements.md) · `tasks.md` (workspace root) · [SKILLS](SKILLS.md) · [Gaps and actions](PROJECT_GAPS_AND_ACTIONS.md). Background only: [5 Detailed Requirements](5-Detailed-Requirements.md), [6 Functional Workflow Specification](6-Functional-Workflow-Specification.md).
 >
 > Section references such as "BE s3.8" use the abbreviations in Appendix C.
+>
+> **Revised for change requests CR1 to CR9.** The change requests win over any older text here. Built or planned status and task IDs live in `tasks.md` (workspace root); decisions D1 to D22 are listed there and pointed to in the decision log below. "Built" means verified by the audit; everything else is planned.
 
 ## Project Overview
 
@@ -13,26 +15,27 @@
 - Move stock from the warehouse to branches, and later between branches, with a clear trail and handling of shortfalls
 - Record sales so stock reduces automatically
 - Give every action an owner, a time and a branch
-- Show stock on the company website through a read-only API (Sprint 9)
+- Show stock on the company website through a read-only public API that returns the maximum (list) price only (planned, B14.17; keys and caching Sprint 10)
 
 **Main modules:**
 - accounts, roles - Users, login IDs, roles, default workspace
 - branches, branch_access - Locations, permanent branch, temporary access requests and switch log
-- inventory - Products, variants (SKU), categories, specifications, stock balances
-- warehouse - Suppliers, goods receipts (GRN)
+- inventory - Items (SKU), user-defined categories and attributes, prices (ranges and branch overrides planned), stock balances
+- warehouse - Goods receipts (GRN) built; warehouse summary, assignments and adjustments planned (supplier records Sprint 11)
 - transfers - Dispatches and branch-to-branch transfers, receiving decisions, discrepancies
-- sales - Sales, payments, customers, receipts, cancellations
+- sales - Sales, payments, cancellations built; customers, receipts, credit notes and share links planned
 - stock_ledger - The append-only record of every stock movement
 - approvals - Approval requests and decisions
-- notifications - In-app notifications
-- reports - Dashboards, report queries, exports
+- notifications - The single in-app notification system (planned, B12.9)
+- reports - Dashboards built; sales and stock reports, schedules and stored files planned (B14.15, B14.16, B15.3)
 - audit - The append-only audit trail
 
 **Intended users:**
-- Super Admin (everything, every branch)
-- Warehouse Admin (items, receipts, dispatch, sees cost)
-- Branch Admin (runs a branch, receives, sells, cancels sales, no cost)
-- Front Staff (sells, finds items, receives where permitted, no cost)
+- **Super Admin (SA):** everything, in every branch; the only role that manages users and roles; may approve own requests (flagged).
+- **Warehouse Admin (WA):** manages categories, attributes and items; sets price ranges and branch overrides (by role, no grant needed); warehouse intake, adjustments and assignment to branches; approves or rejects price change requests; stock reports for all branches and the warehouse; sees cost and warehouse-user audit events. Does not sell, approve receipts or see sales reports.
+- **Branch Admin (BA):** runs one branch: sells, approves or rejects receipts for the own branch, assigns the own branch's stock to another branch, voids own-branch sales, submits price change requests, sees own-branch sales and stock reports and own-branch users' audit events, and the own branch's effective price range only. No cost, no warehouse page except own-branch assignments.
+- **Front Staff (FS):** picks a branch after login, sells there at a price inside the range, downloads or shares own-branch receipts, finds items. No warehouse access, no receipt approval, no reports, no audit access, no cost, sees only the own branch's effective range.
+- The final matrix (CR2) is in `design/PERMISSION_TABLE.md` (revision awaiting owner approval). A fifth role: `central_warehouse` is the all-warehouses role (owner decision 2026-11-30): not read-only, it has Super-Admin-level view and management of every warehouse, but no selling and no user management; exact action list is a default to confirm (B12.1, D10).
 
 ## Technology Stack
 
@@ -115,7 +118,7 @@ Browser (React)  --HTTPS, session cookie, JSON-->  Django REST API  -->  Postgre
 - Front staff choose a working branch after login. Every request then uses that branch. They can switch during the day and each switch is logged.
 - Other users have one permanent branch. Working at another branch needs an approved request with a reason, approved by the destination Branch Admin or a Super Admin.
 - Combined roles: a user with more than one role switches between them. Switching changes the whole view (menu, home dashboard, screens) to the selected role, the server applies only that role's permissions, and each switch is logged.
-- Per-person permissions (Receive stock, Manage prices, discount) are granted by a Super Admin, from the user edit screen until the Sprint 5 role screen.
+- Per-person permissions: built today as Receive stock, Manage prices and discount, granted by a Super Admin. Under CR2 and D12 the Manage prices grant is removed for BA and FS (price ranges belong to SA and WA by role) and the Receive stock grant is removed for FS (receipt approval is SA and the receiving BA); planned in B13.2.
 - Cross-branch stock lookup: any logged-in user may see other branches' quantity for an item, branch name and quantity only. This is an explicit exception to branch isolation.
 
 **Enforcement.** Every protected action is checked on the server against role, active branch and any approved access. Use permission classes plus service-layer checks for critical operations.
@@ -129,50 +132,56 @@ Only rules approved in the current documents are listed as approved. Anything ma
 **Locations and branches**
 - One central warehouse and multiple branches. Each location holds its own stock balances.
 - Branches can be activated and deactivated. Deactivation keeps history.
-- Warehouse-to-branch assignment is restricted to Warehouse Admin and Super Admin.
+- Warehouse-to-branch assignment is restricted to Warehouse Admin and Super Admin (CR2). Branch-to-branch assignment is Super Admin, or Branch Admin for the own branch's stock only (planned, B13.12).
 
 **Items**
-- Categories are Laptop, Laptop Part and Accessory, each with a sub-type.
+- Categories and their attributes are user-defined data (CR1): no hard-coded or seeded categories, a fresh system is empty, Super Admin and Warehouse Admin create, rename, reorder and deactivate categories and define attributes (label, unit, type, required, options, searchable, show in list, help text); brand, type, model and specifications are ordinary attributes. Built: categories, attributes and JSONB values; planned cleanup of the legacy seed, `catalog.py`, `key_specs` and the required brand (B11.3, B12.2, B14.3). Barcodes are out of scope.
 - Item status is Draft, Active or Discontinued. Only Active items can be received, assigned or sold.
-- An item needs at least one image.
+- An item needs at least one image to become Active (built, one image; several pictures are planned P2, B15.9).
 - Items with transaction history cannot be deleted. Edits are audited with before and after values. Duplicate warnings fire on matching SKU or near-identical name and model.
 - Stock is a quantity per SKU at each location. Individual pieces are not tracked.
 
 **Pricing**
-- A price list sets the selling price per SKU with history, and an optional branch override. Only Super Admin or a role with Manage prices can change prices.
-- A selling price below cost triggers a warning.
+- Every price record is a range: the **maximum is the list price** (no separate price field), the minimum is the lowest a seller may charge, 0 < min <= max. A base range applies to all branches; Super Admin and Warehouse Admin may add branch overrides (reason required). Effective price = override else base, used everywhere. Built today is a single `selling_price`; the range model is planned (B12.7, B12.8).
+- BA and FS see only the effective range of their own selling branch; another branch is shown as its maximum only. The public API returns the maximum only, never the minimum.
+- Price changes are audited. Price history screens and the below-cost warning are Sprint 7.
 - Cost is recorded at warehouse receipt. Average cost is used for valuation and margin.
 
 **Warehouse receiving**
 - A receipt records supplier, items, quantities and cost, and gets a unique reference. Balance and ledger entries commit together. Duplicate submission is blocked. Receipts are never silently edited.
 
 **Transfers**
-- Warehouse Admin dispatches to a branch. Branch Admin starts a branch-to-branch transfer, with a reason.
+- Warehouse Admin and Super Admin assign warehouse stock to one or more branches (several in one atomic action is planned, B13.10). Super Admin, or Branch Admin for own-branch stock, starts a branch-to-branch transfer (planned, B13.12).
 - The system validates available stock and reserves it. It shows as in transit. In-transit stock cannot be sold by the sender or the receiver.
 - The destination enters the quantity that arrived and chooses approve all, approve partially with a note, or reject with a reason. Only approved quantities are credited. The sender cannot approve receipt.
-- At a branch, receiving is done by Branch Admin and by front staff who hold the Receive stock permission, granted per person by a Super Admin.
-- A shortfall stays linked to the transfer as a discrepancy until resolved by return to sender, confirmed loss, recorded damage, or another authorised disposition. Any admin role (Super Admin, Warehouse Admin, Branch Admin) may resolve it within its allowed branches; front staff cannot. Basic resolution for dispatch shortfalls is in the MVP (Sprint 2), extended to branch transfers in Sprint 4.
+- At a branch, receiving (approve or reject) is done by Super Admin or the receiving Branch Admin. Front staff and Warehouse Admin cannot (CR2, D12). Built today: front staff can through a per-person grant, removed in B13.2.
+- **Rejection (CR3):** stock stays with the sender until the receiving Branch Admin approves; a rejection returns it to the sender automatically (the warehouse for warehouse-to-branch, the sending branch for branch-to-branch), reason required, status Rejected, audit-logged. Planned (B13.1); built today the rejected quantity stays reserved as an open shortfall until a person resolves it.
+- A short quantity on a partial receipt stays linked to the transfer as a discrepancy until resolved by return to sender, confirmed loss or recorded damage (D13). Any admin role (Super Admin, Warehouse Admin, Branch Admin) may resolve it within its allowed branches; front staff cannot. Built for dispatches; extended to branch transfers with B13.12.
 - Transfers not confirmed within a set time (suggested 48 hours) trigger a reminder and appear as overdue.
 
 **Sales**
 - Sales are recorded in the branch the user is working in. The system blocks a sale when any quantity exceeds stock available at that branch.
-- Prices come from the price list. Front staff cannot override a price without permission.
-- Payment methods: cash, mobile money, card, and split payments. Methods are configurable.
-- Customer name and phone are required for warranty-bearing items. Otherwise optional.
-- Discounts only by a role with discount permission, with a mandatory reason and a recorded limit.
+- The seller enters an actual price per line, prefilled with the maximum; the server rejects any line outside the branch's effective [min, max] inclusive, for every role including Super Admin; sale lines snapshot maximum, minimum, actual price and discount (CR8). Planned (B13.7, B13.8); built today the price comes from the price list and cannot be sent.
+- Customer name and contact are required on every sale, email optional (CR5a, planned B13.9); stored under Ghana DPA 2012 rules with consent wording (D17).
+- Every sale gets an e-receipt (CR5b, planned): sequential immutable number, PDF download, share by email and by an expiring revocable secure link; the receipt never shows the minimum price or a discount against the range. Completed sales are never edited; void or reverse (SA, BA own branch, reason) issues a numbered credit note.
+- Payment methods: cash, mobile money, card built; split payments Sprint 6.
 - Sale confirmation, stock deduction, ledger entry and audit event succeed or fail together.
-- Completed sales are never edited. Cancel, refund and exchange use reversal workflows linked to the original sale. Super Admin and Branch Admin may cancel with a reason.
-- Daily close: each branch reconciles cash and mobile money totals with recorded sales; variances are logged.
+- Completed sales are never edited. Cancel (void), refund and exchange use reversal workflows linked to the original sale. Super Admin and Branch Admin (own branch) may cancel with a reason (built; credit note planned).
+- Daily close: each branch reconciles cash and mobile money totals with recorded sales; variances are logged (Sprint 6).
 
 **Adjustments and reversals**
 - Adjustment types: damaged, expired, count variance, found stock, entry correction, restockable return. Every adjustment has a mandatory reason and approval where policy requires.
 - A reversal is a separate compensating movement linked to the original, which stays visible.
 
-**Notifications.** In-app only for now. Events: incoming transfers, transfer status changes, access requests and decisions, low stock, discrepancies, overdue transfers and pending approvals. Notifications never grant permissions or approve anything.
+**Warehouse module (CR7, planned unless noted).** Warehouse page per item (total, unassigned, in transit, assigned) with attribute filters and low and zero flags for SA and WA; BA sees only own-branch assignments; FS none. Intake by SA and WA creates unassigned stock (built as a goods receipt). Assignment to branches, over-assignment blocked, stock stays with the warehouse until the receiving BA approves; rejected stock returns to unassigned. Adjustments (damage, loss, found, count) need a reason and are append-only. Quantity-based, no serial numbers (D9).
 
-**Audit.** Append-only. Each event records user ID, role and workspace, active branch, action, reference, previous and new values, timestamp and IP or device. Events include logins, failed logins, logouts, account and role changes, branch access and switches, receipts, dispatches, receiving decisions, transfers, sales, cancellations, refunds, exchanges, role switches, shortfall resolutions, adjustments, approvals, exports and sensitive admin changes.
+**Reports (CR5c, planned).** Sales report (SA all branches, BA own branch) and stock report (SA and WA all branches plus warehouse, BA own branch); FS none, WA no sales report. Scheduled daily, weekly and monthly in Africa/Accra with downloadable history, plus on-demand ranges; PDF and CSV, XLSX optional; immutable, audited.
 
-**Website API.** Read-only: product search, product detail, availability by branch. Secured by API key with rate limits. Exposes no costs, customers or sales data.
+**Notifications.** One in-app system first, optional email on top, no second mechanism (D14, planned B12.9). Events: assignments and decisions, rejections, price change requests and report failures now; low stock, overdue transfers and pending approvals later. Notifications never grant permissions or approve anything.
+
+**Audit (CR4).** Read-only for everyone including Super Admin; Front Staff have no access (403 on every audit endpoint, no menu, page, widget or export); Branch Admin sees events by users of the own branch; Warehouse Admin events by warehouse users; Super Admin everything with filters for role or job type, date range, branch, action type and user, scoped in the backend query (planned B14.1; built today the scope is by event location). Required events include category, attribute, item, price and range changes, intake, adjustment, assignment, receipt and rejection, sale entered against list price and blocked out-of-range attempts, receipt download and share, report generation and download, price change requests and user changes; no customer contact details or cost in before and after values. Each event records user ID, role and workspace, active branch, action, reference, previous and new values, timestamp and IP or device. Events include logins, failed logins, logouts, account and role changes, branch access and switches, receipts, dispatches, receiving decisions, transfers, sales, cancellations, refunds, exchanges, role switches, shortfall resolutions, adjustments, approvals, exports and sensitive admin changes.
+
+**Public API.** Read-only catalogue: search and filter by category and searchable attributes, availability, branch price. It returns the maximum (list) price only, never the minimum, and exposes no costs, customers or sales data. Planned B14.17 (throttled, unauthenticated); hashed API keys, rate limits, product detail and caching Sprint 10.
 
 ## Workflow Implementation Standards
 
@@ -246,10 +255,10 @@ All of these are approved unless marked proposed.
 
 These are mandatory.
 
-1. **Check the development gate.** Read TASKS.md rule 0.7 and the status of the critical gaps in PROJECT_GAPS_AND_ACTIONS.md. If development is not authorised, write no application code.
+1. **Check the development gate.** Read tasks.md rule 0.7 and the status of the critical gaps in PROJECT_GAPS_AND_ACTIONS.md. If development is not authorised, write no application code.
 2. **Inspect before changing.** Always read the existing code and the files you will touch before modifying them.
-3. **Read the requirements.** Before implementing a feature, read the relevant sections of the requirements documents (files 1 to 4), this file, and the matching step in TASKS.md.
-4. **Never invent business rules.** If a rule is missing, vague or tagged open, stop, add a line under "Open questions" in TASKS.md, and ask the owner.
+3. **Read the requirements.** Before implementing a feature, read the relevant sections of the requirements documents (files 1 to 4), this file, and the matching step in tasks.md.
+4. **Never invent business rules.** If a rule is missing, vague or tagged open, stop, add a line under "Open questions" in tasks.md, and ask the owner.
 5. **Flag incomplete requirements before implementing**, not halfway through.
 6. **Never bypass permissions.** No shortcut, backdoor, debug switch or temporary override that skips a permission, branch or approval check.
 7. **Never duplicate existing functionality** without writing down why. Reuse the stock service, the audit service and the shared UI components.
@@ -260,7 +269,7 @@ These are mandatory.
 12. **Test affected workflows** after every change, and run the repo's single check command.
 13. **Never claim a feature is complete without evidence:** passing tests, the check command output, and for screens a look at the running page.
 14. **Respect the two repositories.** Backend work only in `eqp4l-backend`. Frontend work only in `p4linventory-frontend`. Never edit one while in the other.
-15. **Follow the git rules** in TASKS.md section 1: identity, branches, one commit per step, pull requests, no force pushes. Fixes, patches and updates follow section 1.7. _(Applied in the end-of-day cycle (owner))_
+15. **Follow the git rules** in tasks.md section 1: identity, branches, one commit per step, pull requests, no force pushes. Fixes, patches and updates follow section 1.7. _(Applied in the end-of-day cycle (owner))_
 16. **Do not install or add dependencies** that are not vetted. Record every install in Appendix A.
 17. **Never expose or log secrets, passwords or personal data.**
 18. **Stop and ask** if any of these happens: a rule seems wrong, two documents disagree, a task needs data or access you do not have, a step would delete data, or a change would affect production.
@@ -273,16 +282,17 @@ These are mandatory.
 3. Tests exist for the happy path, each rejection path, each permission, and each failure path. They were run and passed, and the real output is recorded.
 4. The repo's single check command is green (lint, type check, security scan, tests, build).
 5. It writes the right ledger and audit entries where relevant.
-6. Documentation is updated: requirements, workflow, API contract, this file, TASKS.md ticks.
+6. Documentation is updated: requirements, workflow, API contract, this file, tasks.md ticks.
 7. For screens: works at 360 px, tap targets at least 44 px, every icon labelled, keyboard use works, status not shown by colour alone.
-8. The change went through a pull request, was merged by the rules in TASKS.md section 1, and the step was ticked in the same pull request.
+8. The change went through a pull request, was merged by the rules in tasks.md section 1, and the step was ticked in the same pull request.
 
 ## Appendix A: Install register
 
-One register per repository. Record every tool, package and skill installed. Nothing is installed without vetting (TASKS.md 2.1). T.0 passed (pip in python:3.12-slim and npm on host both installed a test package).
+One register per repository. Record every tool, package and skill installed. Nothing is installed without vetting (tasks.md 2.1). T.0 passed (pip in python:3.12-slim and npm on host both installed a test package).
 
 | Date | Repo | Name | Version | Purpose | Vetted by | Notes |
 |---|---|---|---|---|---|---|
+| 2026-11-30 | backend | (none) | - | Sprint 3 Day 12 steps B11.3, B12.2 to B12.7, X12.1 | backend-dev | No package or tool installed. B12.4 uses `django.contrib.postgres.indexes.GinIndex` (part of the pinned Django, no extension needed for `jsonb_path_ops`); X12.1 uses the standard library `hashlib`. |
 | - | backend | pip-tools | 7.7.0 | pinned requirements (compile with hashes) (T.5) | backend-dev | PyPI; pinned with hashes in requirements*.txt; maintained, permissive licence; pip-audit clean on install date |
 | - | backend | Django | 5.2.19 | web framework, 5.2 LTS, custom user model later (T.6) | backend-dev | PyPI; pinned with hashes in requirements*.txt; maintained, permissive licence; pip-audit clean on install date |
 | - | backend | djangorestframework | 3.18.3 | REST API (T.6) | backend-dev | PyPI; pinned with hashes in requirements*.txt; maintained, permissive licence; pip-audit clean on install date |
@@ -338,7 +348,7 @@ Proposed wording. The documents use several words for the same thing. Use these 
 
 ## Appendix C: Source documents and precedence
 
-Order of authority (decided by the owner): OVR, FE, BE and DEVOPS win. DET and SPEC are background and are kept in sync with them. This file and TASKS follow OVR, FE, BE and DEVOPS.
+Order of authority (decided by the owner): OVR, FE, BE and DEVOPS win. DET and SPEC are background and are kept in sync with them. This file and tasks.md follow OVR, FE, BE and DEVOPS. Change requests CR1 to CR9 win over all of them.
 
 | Abbrev. | File | Date | Role in this file |
 |---|---|---|---|
@@ -348,14 +358,14 @@ Order of authority (decided by the owner): OVR, FE, BE and DEVOPS win. DET and S
 | DEVOPS | [4-DevOps-Requirements.md](4-DevOps-Requirements.md) | | Proposed DevOps plan, not owner-approved |
 | DET | [5-Detailed-Requirements.md](5-Detailed-Requirements.md) | 11 November 2026 | Background, synced (barcodes deferred, no dates, sprint plan) |
 | SPEC | [6-Functional-Workflow-Specification.md](6-Functional-Workflow-Specification.md) | Undated, synced | Background, in sync. Source of workflows, stock movement rules and Django app layout |
-| TASKS | [TASKS.md](TASKS.md) |, synced | Task list for Sprints 1 to 9 and enforced rules, derived from the current documents |
+| tasks.md | `tasks.md` (workspace root) | Current | The single task file: verified status, Sprints 1 to 11, enforced rules, decisions D1 to D22. Wins for task IDs and the plan |
 | GAPS | [PROJECT_GAPS_AND_ACTIONS.md](PROJECT_GAPS_AND_ACTIONS.md) | | Open decisions and gaps |
 
 All documents were converted from PDF to Markdown. The original PDFs are kept in `_source-pdfs/`.
 
 ## Appendix D: Critical decisions
 
-All critical gaps were decided by the owner and development is authorised (TASKS rule 0.7). The answers, the remaining high and medium gaps, and the decision log are in [PROJECT_GAPS_AND_ACTIONS.md](PROJECT_GAPS_AND_ACTIONS.md).
+All critical gaps were decided by the owner and development is authorised (tasks.md rule 0.7). The answers, the remaining high and medium gaps, and the decision log are in [PROJECT_GAPS_AND_ACTIONS.md](PROJECT_GAPS_AND_ACTIONS.md).
 
 | Gap | Decision |
 |---|---|
@@ -364,15 +374,16 @@ All critical gaps were decided by the owner and development is authorised (TASKS
 | GAP-C03 | The 9-sprint plan in OVR, no calendar dates, sales in the MVP |
 | GAP-C04 | OVR, FE, BE and DEVOPS win; DET and SPEC are background and kept in sync |
 | GAP-C05 | Front staff pick any active branch; combined roles use a role switcher that changes the whole view |
-| GAP-C06 | Permission matrix approved on Sprint 1 Day 1; per-person permissions granted by Super Admin from the user edit screen until Sprint 5 |
+| GAP-C06 | Permission matrix approved on Sprint 1 Day 1; per-person permissions granted by Super Admin from the user edit screen until Sprint 5. Superseded in part by CR2 and D12: no `manage_prices` or `receive_stock` grants for BA and FS |
 | GAP-C07 | Stock buckets and movements follow SPEC s11.2 |
-| GAP-C08 | Basic dispatch shortfall resolution in the MVP, branch transfers in Sprint 4; any admin role resolves, front staff cannot |
+| GAP-C08 | Basic dispatch shortfall resolution in the MVP; any admin role resolves, front staff cannot. Superseded in part by CR3: full rejections return stock automatically (D13) |
 
 ## DECISION LOG (working copy)
 
 | Date | Decision | By |
 |---|---|---|
-| - | No git workflow DURING a day: no branches, PRs or worktrees while building. Git runs only in /sync, the END-OF-DAY CYCLE, /emergency-push, or when the owner says "push". TASKS 0.1 steps 2-3, the git parts of 0.5, section 1, the G and S*.G steps, and SKILLS rule 15 apply there. They are marked "Applied in the end-of-day cycle (owner)" and are not deleted. Everything else stays in force: scope, quality, testing, security, honesty, gates, stock/ledger/audit/permission rules, accessibility, and "done only with evidence". | Owner |
+| 2026-11-30 | B12.1 default (agent, awaiting owner): `central_warehouse` is the warehouse side of WA over every warehouse (receipts, assignment, adjustment, warehouse page, stock reports) and never a branch; no selling, users, cost, catalogue, prices, audit, dashboard or shortfall resolution. Questions in PERMISSION_TABLE.md section A. | Agent |
+| - | No git workflow DURING a day: no branches, PRs or worktrees while building. Git runs only in /sync, the END-OF-DAY CYCLE, /emergency-push, or when the owner says "push". tasks.md 0.1 steps 2-3, the git parts of 0.5, section 1, the G and S*.G steps, and SKILLS rule 15 apply there. They are marked "Applied in the end-of-day cycle (owner)" and are not deleted. Everything else stays in force: scope, quality, testing, security, honesty, gates, stock/ledger/audit/permission rules, accessibility, and "done only with evidence". | Owner |
 | - | B1.1 permission table (eqp4l-backend/docs/design/PERMISSION_TABLE.md) approved. | Owner |
 | - | B1.2 ERD (eqp4l-backend/docs/design/ERD.md) approved, including new tables idempotency_keys and dispatch_resolutions. | Owner |
 | - | OQ-4 to OQ-19: proposed answers approved as written. | Owner |
@@ -392,3 +403,5 @@ All critical gaps were decided by the owner and development is authorised (TASKS
 | - | OQ-25 (backend) decided: Warehouse Admin and Branch Admin open the Activity log from a Home tile (home_links), showing only their own location's activity (OQ-5). | Owner |
 | - | FIX-34 kept: Sentry uses sentry-sdk 3.0.0 `data_collection` (user_info false, stack_frame_variables false, cookies off, http_bodies []) because include_local_variables/send_default_pii do not exist in 3.0.0. | Owner |
 | - | Approved for the next contract version: /me `all_branches` (true when the user works across all branches, e.g. Super Admin), so the frontend stops inferring it. | Owner |
+| - | Change requests CR1 to CR9 supersede older text in this set (generic categories, final CR2 matrix, transfer rejection return, audit access, customers, e-receipts, reports, price ranges and branch overrides, warehouse module, screens). Barcodes remain out of scope. Revised documents that carry an approval status (permission table, ERD) await the owner's approval. | Owner (change requests) |
+| - | Decisions D1 to D22 are recorded in `tasks.md` "Decisions and open questions": D1 JSONB values with relational definitions; D2 existing-data migration with dry run, approval and a separate 0007 release; D3 report formats PDF, CSV, optional XLSX; D4 customer details; D5 sequential gap-free receipt number; D6 range enforced for every role including SA; D7 branch override prefilled from base, reason required; D8 range visibility; D9 quantity-based stock, serials flagged; D10 `central_warehouse` kept read-only outside the matrix; D11 CR2 assignment wording read as warehouse-to-branch and branch-to-branch; D12 no FS receipt approval, no price or receiving grants for BA and FS; D13 auto-return only on full rejection; D14 one notification system; D15 Railway cron scheduler; D16 pure-Python PDF engine; D17 placeholder retention pending owner and legal confirmation; D18 `v1.1.0` for CR1 to CR9; D19 Sprint 3 scope kept although over capacity; D20 to D22 process notes (subagent concurrency, single task file, CLAUDE.md hosting note). Each is a default applied until the owner changes it. | Owner (defaults applied) |

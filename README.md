@@ -31,12 +31,12 @@ Runs ruff (lint and format), mypy with django-stubs, bandit, pip-audit, `makemig
 ## Deploy notes (host-agnostic)
 
 - Item image upload (`PUT /items/{id}/image/`): the app refuses files over 5 MB with 413 `file_too_large`, but only after the body arrives. Set the reverse proxy or host body limit to about 6 MB (nginx `client_max_body_size 6m`) so oversized bodies are stopped early and a 5 MB image plus multipart overhead still passes.
-- Uploaded images live under `MEDIA_ROOT` (env, default `./media`); give it a persistent disk or volume and serve `/media/` from the host (Django serves it only when DEBUG is on).
+- Uploaded images live under `MEDIA_ROOT` (env, default `./media`); give it a persistent disk or volume. `/media/` is served by Django without authentication in production, including item images (the audit flags this; a media policy is planned, B43.1 in `tasks.md`).
 - Images are stored as uploaded: EXIF metadata (for example GPS) is NOT stripped. Decided (owner, 2026-11-24): keep as is; re-encoding would change the bytes and quality.
 
 ## Changelog
 
-- Sprint 2 Day 7: contract 0.5.2 publishes dashboard low-stock/recent activity, the activity log, and shortfall list/resolution APIs. Both contract copies are synced.
+- Sprint 2 Day 7 (historical): contract 0.5.2 publishes dashboard low-stock/recent activity, the activity log, and shortfall list/resolution APIs. Both contract copies are synced.
 - Contract 0.1.2 behaviour notes 2026-11-24: `/me` `home_links` has an Activity tile for Warehouse Admin and Branch Admin (OQ-25); the last active Super Admin cannot lose the role, be suspended or deactivated (OQ-26); a Branch Admin's `/users/` list and detail include Front Staff working at their branch (OQ-26).
 
 ## Dependencies
@@ -45,6 +45,12 @@ Pinned with pip-tools: edit `requirements.in` / `requirements-dev.in`, then `doc
 
 ## Status
 
-- Sprint 2 backend features and local checks are complete through Day 10. The Railway production release remains blocked until a verified database and image-volume backup is available.
-- Seed: `scripts/seed.sh` creates SA-0001, one dev user per role (passwords from `.env`), 3 branches and sample data, idempotently.
-- OpenAPI: contract `docs/api/openapi.yaml` is version 0.7.0 and has an owned frontend copy at `../p4linventory-frontend/contract/openapi.yaml`.
+Source of truth for tasks, sprints and decisions: `tasks.md` in the workspace root (outside this repo); the verified audit is the workspace `docs/audit-report.md`. Change requests CR1 to CR9 (generic categories, final permissions, transfer rejection, audit access, customer information, e-receipts, reports, price ranges with branch overrides, warehouse module, screens) win over older documents.
+
+- **Released:** `v1.0.0` (MVP) and `v1.0.1` run on Railway production. Sprint 3 (`v1.1.0`, all change requests) is in progress on branch `sprint/3-cr-implementation-v2`; nothing from it is released.
+- **Built so far for the change requests:** category and attribute management API with JSONB item attributes and the legacy-field data migration (inventory 0003 to 0007). The data migration has not been reviewed or approved for production.
+- **Not built yet:** price ranges and branch overrides, sale price entry with range check, customers, e-receipts, reports and scheduler, notifications, warehouse page and adjustments, branch-to-branch transfers, automatic return on rejection, scoped audit access, public catalogue API. Each has a task ID in `tasks.md`.
+- **Known gaps:** hosted backups and restore are not in place (only local scripts); production auto-migrates on deploy (`AUTO_MIGRATE`), so the destructive migration needs an approval gate first.
+- Seed: `scripts/seed.sh` creates SA-0001, one dev user per role (passwords from `.env`), 3 branches and sample data, idempotently. The built seed still creates three categories; CR1 removes them (B12.2).
+- OpenAPI: contract `docs/api/openapi.yaml` is version 0.9.0 and has an owned frontend copy at `../p4linventory-frontend/contract/openapi.yaml`. Planned: 0.10.0 and 1.0.0. Endpoint groups, built or planned, are in `docs/api/README.md`.
+- Test counts and CI results are not restated here; they were not re-run in the documentation revision.

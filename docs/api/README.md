@@ -1,15 +1,120 @@
 # API contract
 
-`openapi.yaml` is the published contract (OpenAPI 3.0.3, version 0.9.0), written first for the frontend (TASKS B1.3).
+`openapi.yaml` is the published contract (OpenAPI 3.0.3, version 0.9.0), written first for the frontend (`tasks.md` B1.3, workspace root).
 
 - This file is the published contract. From B2 onward the drf-spectacular generated schema must match it; the diff is checked in B5.6.
 - Changes after publication need owner approval (SKILLS "API Development Standards"). Breaking changes only at a sprint boundary.
+- Contract-sync guard (X12.1): `openapi.sha256` holds the hash of `openapi.yaml` (line endings ignored). `tests/test_contract_sync_guard.py` fails when the contract changes without `python scripts/contract_hash.py --write`. The frontend compares its synced copy with this hash; `python scripts/contract_hash.py --against <other openapi.yaml>` compares two copies by hand. Neither project reads the other's folder.
 - Every operation has `x-permission`, taken from `docs/design/PERMISSION_TABLE.md`.
 - Validated by `tests/test_openapi_contract.py` (schema validity, every path under `/api/v1/` or `/health/`, permission on every operation, Idempotency-Key on every state-changing operation except login, logout and password change, status enums match the SKILLS mapping, no cost field reachable by BA/FS).
 
 ## Behaviour notes (no contract change)
 
 - Working branch at login (owner, 2026-11-24): every login starts a clean session. Front Staff pick the branch on the first login of the Africa/Accra day; any later login that day restores the FIRST branch chosen that day (a mid-day switch does not change it) and `/auth/me/` shows `must_pick_branch` false. A new day (local midnight), or a first branch that is no longer active, gives `must_pick_branch` true again. Super Admin always starts with no branch; Branch Admin and Warehouse Admin keep their permanent location.
+
+## Endpoint groups for the change requests (CR1 to CR9)
+
+Planning view, not part of the published contract. **BUILT** = the operation exists in `openapi.yaml` 0.9.0 (verified by the audit by reading the contract and code). **PLANNED** = not in 0.9.0; the path is a proposal until it is published in contract 0.10.0 (`tasks.md` B14.2) or 1.0.0 (B15.10), and carries the `tasks.md` task ID. Roles: SA Super Admin, WA Warehouse Admin, BA Branch Admin, FS Front Staff. Every operation needs `x-permission` and a server-side 403 with a test for every role (B13.15). Out-of-scope record ids answer 404, not 403. All writes need an `Idempotency-Key`. The final permission rows are in `docs/design/PERMISSION_TABLE.md` (CR2 matrix, revision awaiting owner approval).
+
+**Price visibility rule (CR8): the public API returns the maximum (list) price only and never the minimum, and never cost. BA and FS see only the effective range of their own selling branch; another branch is shown as its maximum only.**
+
+### Categories and attributes (CR1)
+
+| Operation | Status | Permission and scope |
+|---|---|---|
+| `GET/POST /categories/`, `POST /categories/reorder/`, `GET/PATCH /categories/{id}/` (deactivate and reactivate via `is_active`, no DELETE) | BUILT (0.9.0) | Read: any logged-in user. Write: SA, WA (`items.manage`); BA, FS 403 |
+| `GET/POST /categories/{id}/attributes/`, `POST .../attributes/reorder/`, `PATCH .../attributes/{attribute_id}/` | BUILT (0.9.0) | Same. Data type fixed after create |
+| Attribute fields `unit`, `help_text`, `is_searchable`, `show_in_list`, type `date`, generated key | BUILT (B12.3; additive, awaiting owner confirmation before the frontend sync, `tasks.md` OQ-47) | Same as above |
+| Option removal in use returns 409 with a count | PLANNED (B13.5) | SA, WA |
+| Empty-state hint: `catalog` {has_active_category, can_create_categories} in `GET /auth/me/` and the login answer | BUILT (B12.5, additive, OQ-47) | Any logged-in user |
+| `GET /item-categories/` (deprecated), `GET /item-field-definitions/` (now derived from attributes, B11.3), `Brand` endpoints, `Item.key_specs` | BUILT, to be removed | Removal at a sprint boundary (B11.3, B13.4, B14.3) |
+
+### Items and the catalogue (CR1)
+
+| Operation | Status | Permission and scope |
+|---|---|---|
+| `GET /items/`, `GET /items/{id}/` | BUILT | Any logged-in user. Filters today: `q` (name, SKU, brand), status, category, brand. Item shows `dynamic_attributes` and `selling_price` |
+| `POST /items/`, `PATCH /items/{id}/`, `POST /items/{id}/status/`, `PUT /items/{id}/image/` | BUILT | SA, WA. Create needs name, category and (today) brand. Activation checks required attributes |
+| Item search and filter by category and searchable attributes (`attr[key]`, ranges, multi-select), response includes `show_in_list` columns | PLANNED (B13.13) | Any logged-in user |
+| Multiple pictures with order | PLANNED (B15.9, P2) | SA, WA write; all read |
+| `GET /costed-items/`, `GET /costed-items/{id}/` (cost) | BUILT | SA, WA only |
+| `POST /item-imports/` CSV with dry run | BUILT (legacy columns, single price) | SA, WA. Generic version PLANNED (B14.10) |
+| `GET /items/{id}/branch-availability/` | BUILT (quantities only) | All roles; SA and WA also list other warehouses. PLANNED: add the other branch's maximum price (B14.7) |
+
+### Price ranges, branch overrides and price change requests (CR6, CR8)
+
+| Operation | Status | Permission and scope |
+|---|---|---|
+| Base min and max per item (`min_price`, `max_price` on `POST /items/` and `PATCH /items/{id}/`); `selling_price` is a read-only alias of the maximum (sending it is 400) | BUILT (B12.8; contract text added, version still 0.9.0) | Set: SA, WA by role (M2). The minimum is returned in the SA and WA variants only (B13.6 completes the role-aware responses) |
+| Branch overrides: create, change, remove, bulk branch select, reason required | Model, service and audit BUILT (B12.9, `inventory/pricing.py`). HTTP endpoints PLANNED (Day 13) | SA, WA. BA, FS 403 |
+| Effective price (override else base) in items, stock views, sales, receipts, reports, public API | One function BUILT (`inventory.pricing.effective_ranges`); the sale already prices at the selling branch's effective maximum. Other readers PLANNED (B13.6, B13.7, B14.7, B14.17) | Role-aware: SA, WA full range; BA, FS own selling branch only; other branches maximum only |
+| Price audit events (who, item, branch, old and new, reason) | PLANNED (B14.6) | Visible per audit scope |
+| Price change requests: submit, withdraw (BA own branch, one pending per item and branch), list, approve, reject with reason | PLANNED (B15.7, P2) | Submit: BA own branch. Approve or reject: SA, WA. View: SA, WA all; BA own. FS 403 |
+| Effective-dated prices | PLANNED (B15.8, P2) | SA, WA |
+
+### Warehouse (CR7), assignments and receipts, transfers (CR3)
+
+| Operation | Status | Permission and scope |
+|---|---|---|
+| `GET/POST /goods-receipts/`, `GET /goods-receipts/{id}/` (intake, with supplier and unit cost) | BUILT | Write: SA, WA (WA own warehouse, else 403 `wrong_branch`). Read: SA, WA, `central_warehouse`. Intake as "unassigned stock" without supplier and cost inputs is PLANNED (F14.8) |
+| `GET /stock/`, `GET /stock/movements/`, `GET /costed-stock/` | BUILT | Scoped to location; costed variant SA, WA only. FS reads own branch (kept by CR2) |
+| Warehouse summary per item (total, unassigned, in transit, assigned; attribute filters; low and zero flags) | PLANNED (B13.14) | SA, WA; BA own-branch assignments only; FS 403 |
+| Adjustments: damage, loss, found, count correction, reason required, append-only | PLANNED (B13.11) | SA, WA; BA, FS 403 |
+| Assign stock to one or more branches in one atomic action | PLANNED (B13.10). BUILT today: `POST /dispatches/` with one destination per request | SA, WA (WA own warehouse) |
+| Assignments list with status and who decided | PLANNED (B14.8). BUILT today: `GET /dispatches/`, `GET /dispatches/{id}/`, `GET /dispatches/waiting/` | SA, WA; BA own branch; FS 403 is PLANNED (B13.2), today FS can read its own branch |
+| `POST /dispatches/{id}/receive/` approve all, approve partial (note), reject (reason) | BUILT. Automatic return on rejection PLANNED (B13.1); today the rejected quantity stays reserved as a shortfall | SA; BA of the destination branch only (else 404). WA 403. FS holds it only through the `receive_stock` grant, which B13.2 removes |
+| `GET /shortfalls/`, `POST /shortfalls/{id}/resolve/` | BUILT (manual resolution of short quantities, kept by D13) | SA, WA, BA within their locations; FS 403 |
+| Branch-to-branch and warehouse-to-warehouse transfer (create, receive, reject returns to sender) | PLANNED (B13.12) | Create: SA; BA for own-branch stock only. WA, FS 403. Receive: SA, receiving BA |
+| Reconcile report for branch stock with no warehouse source | PLANNED (B14.9) | SA, WA |
+
+### Sales, customers, receipts (CR5, CR8)
+
+| Operation | Status | Permission and scope |
+|---|---|---|
+| `GET/POST /sales/`, `GET /sales/{id}/` | BUILT (no customer, no client price) | Sell: SA, BA own branch, FS own selected branch; WA 403 |
+| Sale line `unit_price` entered by the seller, default maximum, rejected outside the branch's effective [min, max], no role exempt | PLANNED (B13.7) | SA, BA, FS |
+| Line snapshots max, min, actual, discount | PLANNED (B13.8) | Minimum never in BA or FS responses |
+| Customer name, contact (required), email (optional) on every sale; validation; audit of changes | PLANNED (B13.9) | Visible to roles that can view the sale |
+| Repeat-customer lookup by phone | PLANNED (B15.6, P2) | Branch-scoped |
+| Receipt number (sequential, immutable), frozen snapshot | PLANNED (B14.11) | Same visibility as the sale |
+| Receipt PDF download | PLANNED (B14.13) | SA all; BA, FS own branch. Audited |
+| Share by email and by secure link; revoke | PLANNED (B15.2) | SA all; BA, FS own branch. Audited |
+| Public receipt page (token in the URL, expiring, revocable) | PLANNED (B15.2) | Unauthenticated, throttled, never shows the minimum or a discount against the range |
+| `POST /sales/{id}/cancel/` (reason, reversal) | BUILT without a credit note. Void with a numbered credit note PLANNED (B14.14) | SA; BA own branch. FS, WA 403 |
+| `GET /costed-sales/`, `GET /costed-sales/{id}/` | BUILT | SA only |
+
+### Reports (CR5c)
+
+| Operation | Status | Permission and scope |
+|---|---|---|
+| Sales report on demand (period, items, totals, staff, category, discount totals), PDF, CSV, XLSX | PLANNED (B14.15) | SA all branches with filters; BA own branch; WA, FS 403 |
+| Stock report on demand (levels, low and zero, transfers and assignments in and out, warehouse stock and movements) | PLANNED (B14.16) | SA, WA all branches and warehouse; BA own branch; FS 403 |
+| Scheduled daily, weekly, monthly reports, history list and download; generation failures alert | PLANNED (B15.3) | Same scope per report type; files immutable, downloads audited |
+
+### Audit logs (CR4)
+
+| Operation | Status | Permission and scope |
+|---|---|---|
+| `GET /activity-log/`, `GET /activity-log/export/` (CSV, 5000 rows) | BUILT (B14.1): scoped by the acting user in the query; `role` filter added | SA all with filters for role or job type, date range, branch, action type, user; WA events by warehouse users (incl. item, category and price events); BA events by users of the own branch; FS and `central_warehouse` 403 on every audit endpoint. Read-only for everyone |
+| `GET /dashboard/` field `recent_activity` | BUILT | Follows the audit scope (B14.12); FS has no dashboard |
+| New audit events (price, adjustment, assignment, receipt, rejection, receipt download and share, report, price request, customer change) | PLANNED (B14.5, B14.6, B15.4) | No customer contact details or cost in before and after values |
+
+### Notifications (single system)
+
+| Operation | Status | Permission and scope |
+|---|---|---|
+| `GET /notifications/`, `POST /notifications/{id}/read/`, `POST /notifications/read-all/` | BUILT (B12.10; contract text added, version still 0.9.0) | Each user sees only their own rows (a role address is resolved to its holders when sent); `notify()` is idempotent per recipient and dedupe key. Optional email and the producers (assignments, rejections, price requests, report failures) PLANNED |
+
+### Public catalogue API (CR1, CR6, CR8)
+
+| Operation | Status | Permission and scope |
+|---|---|---|
+| Search and filter active, website-visible items by category and searchable attributes, availability, branch maximum price | PLANNED (B14.17) | Unauthenticated, throttled. **Returns the maximum (list) price only, never the minimum, never cost, customers or sales.** Today no public data endpoint exists |
+| API keys, rate limits, product detail, caching | PLANNED (Sprint 10) | Hashed keys |
+
+### Other built groups (unchanged by the change requests)
+
+`/auth/csrf/`, `/auth/login/`, `/auth/logout/`, `/auth/me/`, `/auth/password/`, `/working-branch/`, the `/users/` family, the `/branches/` family, `/dashboard/`, `/health/` (BUILT). `/auth/me/` carries the menu and permissions per role; `central_warehouse` is the extra read-only role flagged in D10.
 
 ## Changelog
 
@@ -50,10 +155,10 @@
 ### 0.4.1 (2026-11-24, owner-approved; OQ-31)
 - New: `GET /costed-sales/` and `GET /costed-sales/{id}/` (SA only, table row 48): sale lines with `unit_cost` at 2 dp (the 4 dp snapshot rounded). Plain `/sales/` stays cost-free. New schema `CostedSale`.
 
-### 0.4.0 (2026-11-24, owner-approved, Day 6; additive only, TASKS OQ-31..33)
+### 0.4.0 (2026-11-24, owner-approved, Day 6; additive only, tasks.md OQ-31..33)
 - New: `GET/POST /sales/`, `GET /sales/{id}/`, `POST /sales/{id}/cancel/` (rows 36, 38, 39); `POST /item-imports/` (rows 19, 20, multipart, dry run). New schemas `Sale`, `SaleCreate`, `SaleCancel`, `SaleStatus`, `PaymentMethodCode`, `ItemImportRequest`, `ItemImportReport`; new tags `sales`, `imports`.
 - Find (B6.3) needs no new operation: `/items/?q=`, `/stock/` and `/items/{id}/branch-availability/` already cover it.
-- No published operation or schema changed. Sale payloads carry no cost (TASKS OQ-31).
+- No published operation or schema changed. Sale payloads carry no cost (tasks.md OQ-31).
 
 ### 0.3.2 (2026-11-24, owner-approved; OQ-30)
 
