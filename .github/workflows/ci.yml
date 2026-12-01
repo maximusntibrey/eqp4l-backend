@@ -31,6 +31,8 @@ jobs:
           cache-dependency-path: requirements-dev.txt
       - run: pip install --require-hashes -r requirements.txt -r requirements-dev.txt
       - run: bash scripts/check.sh
+      - name: Migration gate (deploy does not migrate; gated job refuses without approval)
+        run: bash scripts/test-migrate-gate.sh
       - name: Prod image reaches healthy /health/ with DEBUG off
         run: |
           docker build --target prod -t eqp4l-prod .
