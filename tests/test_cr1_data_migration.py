@@ -142,3 +142,64 @@ def test_migration_is_reversible_without_losing_values(old_apps: object) -> None
     row = back.get_model("inventory", "Item").objects.get(sku="SKU-R1")  # type: ignore[attr-defined]
     assert (row.model_name, row.mpn, row.condition, row.grade) == ("G15", "G15-1", "used", "C")
     assert row.subtype is not None and row.subtype.name == "Gaming"
+
+
+@pytest.fixture
+def before_key_specs_drop() -> Iterator[object]:
+    yield _migrate([("inventory", "0007_cr1_drop_legacy_item_fields")])
+    latest = MigrationExecutor(connection).loader.graph.leaf_nodes()
+    _migrate(latest)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_key_specs_are_copied_into_dynamic_attributes_before_the_column_is_dropped(
+    before_key_specs_drop: object,
+) -> None:
+    apps = before_key_specs_drop
+    Category = apps.get_model("inventory", "Category")  # type: ignore[attr-defined]
+    Attribute = apps.get_model("inventory", "Attribute")  # type: ignore[attr-defined]
+    Brand = apps.get_model("inventory", "Brand")  # type: ignore[attr-defined]
+    Item = apps.get_model("inventory", "Item")  # type: ignore[attr-defined]
+    Balance = apps.get_model("inventory", "StockBalance")  # type: ignore[attr-defined]
+    Location = apps.get_model("branches", "Location")  # type: ignore[attr-defined]
+
+    cat, _ = Category.objects.get_or_create(name="Laptop", defaults={"internal_key": "laptop"})
+    other, _ = Category.objects.get_or_create(name="Part", defaults={"internal_key": "part"})
+    brand = Brand.objects.create(name="HP")
+    Attribute.objects.create(category=cat, internal_key="colour", name="Colour", data_type="text")
+    full = Item.objects.create(
+        sku="K1", name="Full", category=cat, brand=brand,
+        key_specs={"ram_gb": 16, "touchscreen": True, "screen_size_in": "15.6", "colour": "red", "os": ""},
+        dynamic_attributes={"colour": "kept"},
+    )  # fmt: skip
+    Item.objects.create(sku="K2", name="Other", category=other, brand=brand, key_specs={"ram_gb": 8})
+    Item.objects.create(sku="K3", name="Bare", category=other, brand=brand, key_specs={})
+    location = Location.objects.create(kind="warehouse", code="WH-K", name="K WH")
+    Balance.objects.create(location=location, item=full, on_hand=3, reserved=1)
+
+    new_apps = _migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())
+    NewItem = new_apps.get_model("inventory", "Item")  # type: ignore[attr-defined]
+    NewAttribute = new_apps.get_model("inventory", "Attribute")  # type: ignore[attr-defined]
+
+    # existing dynamic values win; empty strings are dropped; other values are copied under their own key
+    assert NewItem.objects.get(sku="K1").dynamic_attributes == {
+        "colour": "kept",
+        "ram_gb": 16,
+        "touchscreen": True,
+        "screen_size_in": "15.6",
+    }
+    assert NewItem.objects.get(sku="K2").dynamic_attributes == {"ram_gb": 8}
+    assert NewItem.objects.get(sku="K3").dynamic_attributes == {}
+    kinds = {
+        (a.category.internal_key, a.internal_key): a.data_type
+        for a in NewAttribute.objects.select_related("category")
+    }
+    assert kinds[("laptop", "ram_gb")] == "number" and kinds[("laptop", "touchscreen")] == "boolean"
+    assert kinds[("laptop", "screen_size_in")] == "text" and kinds[("part", "ram_gb")] == "number"
+    assert kinds[("laptop", "colour")] == "text" and ("laptop", "os") not in kinds
+    assert not any(a.required for a in NewAttribute.objects.all())
+    balance = new_apps.get_model("inventory", "StockBalance").objects.get()  # type: ignore[attr-defined]
+    assert (balance.on_hand, balance.reserved) == (3, 1)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT column_name FROM information_schema.columns WHERE table_name='inventory_item'")
+        assert "key_specs" not in {row[0] for row in cursor.fetchall()}

@@ -10,21 +10,24 @@ from django.urls import clear_url_caches
 from rest_framework.exceptions import ValidationError
 
 from config.errors import ApiError
-from inventory import services
-from inventory.models import Brand, Category, Item
+from inventory import category_services, services
+from inventory.models import Brand, Item
+from tests import factories
 from tests.test_items_api import body
 
 
-def test_key_specs_must_be_an_object_and_valid_booleans_are_kept() -> None:
+@pytest.mark.django_db
+def test_attribute_values_must_be_an_object_and_valid_booleans_are_kept() -> None:
+    cat = factories.laptop()
     with pytest.raises(ValidationError):
-        services.validate_key_specs("Laptop", ["ram_gb"])
-    assert services.validate_key_specs("Laptop", {"touchscreen": True, "ram_gb": 0}) == {
+        category_services.validate_attribute_values(cat, ["ram_gb"])
+    assert category_services.validate_attribute_values(cat, {"touchscreen": True, "ram_gb": 0}) == {
         "touchscreen": True,
         "ram_gb": 0,
     }
     with pytest.raises(ValidationError):
-        services.validate_key_specs("Laptop", {"ram_gb": -1})
-    assert services.validate_key_specs("Unknown category", {}) == {}
+        category_services.validate_attribute_values(cat, {"ram_gb": "lots"})
+    assert category_services.validate_attribute_values(cat, {}) == {}
 
 
 def test_a_create_without_a_category_is_refused() -> None:
@@ -53,7 +56,7 @@ def test_a_lost_unique_race_is_a_409_or_400_not_a_500(
         item = Item.objects.create(
             sku="S1",
             name="N",
-            category=Category.objects.get(name="Laptop"),
+            category=factories.category("Laptop"),
             brand=brand,
         )
         monkeypatch.setattr(Item, "save", racing)

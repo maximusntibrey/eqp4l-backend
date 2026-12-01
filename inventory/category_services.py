@@ -7,6 +7,8 @@ category_updated, categories_reordered, attribute_created, attribute_updated, at
 """
 
 import re
+import unicodedata
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -23,6 +25,10 @@ from roles.services import active_role
 
 CATEGORY_KEY = re.compile(r"^[a-z][a-z0-9-]{0,49}$")
 ATTRIBUTE_KEY = re.compile(r"^[a-z][a-z0-9_]{0,49}$")
+KEY_MAX = 50
+ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+UNIT_MAX = 20
+HELP_MAX = 200
 TEXT_MAX = 200
 SELECT_TYPES = (AttributeDataType.SELECT, AttributeDataType.MULTISELECT)
 
@@ -58,7 +64,37 @@ def attribute_values(attribute: Attribute) -> dict[str, Any]:
         "required": attribute.required,
         "is_active": attribute.is_active,
         "display_order": attribute.display_order,
+        "unit": attribute.unit,
+        "help_text": attribute.help_text,
+        "is_searchable": attribute.is_searchable,
+        "show_in_list": attribute.show_in_list,
     }
+
+
+def generate_attribute_key(category: Category, label: str) -> str:
+    """Internal key from the label: lowercase ASCII words joined by underscores, starting with a letter.
+
+    Unique within the category: a clash gets the suffix _2, _3, ... (the caller holds the category lock).
+    """
+    plain = unicodedata.normalize("NFKD", label).encode("ascii", "ignore").decode()
+    base = re.sub(r"[^a-z0-9]+", "_", plain.lower()).strip("_")
+    if not base or not base[0].isalpha():
+        base = f"attr_{base}".rstrip("_")
+    base = base[:KEY_MAX].rstrip("_")
+    taken = set(category.attributes.values_list("internal_key", flat=True))
+    candidate, number = base, 1
+    while candidate in taken:
+        number += 1
+        suffix = f"_{number}"
+        candidate = f"{base[: KEY_MAX - len(suffix)].rstrip('_')}{suffix}"
+    return candidate
+
+
+def _display_text(data: dict[str, Any], field: str, limit: int) -> str:
+    text = str(data.get(field, "")).strip()
+    if len(text) > limit:
+        raise ApiError(400, "validation_error", f"Use at most {limit} characters.", field)
+    return text
 
 
 def _next_order(model: Any, **scope: Any) -> int:
@@ -184,25 +220,29 @@ def _clean_options(data_type: str, options: Any) -> list[str]:
 
 def create_attribute(request: HttpRequest, actor: User, category_id: int, data: dict[str, Any]) -> Attribute:
     require_action(actor, "items.manage")
-    key = str(data.get("internal_key", ""))
-    if not ATTRIBUTE_KEY.match(key):
+    name = _name(data)
+    key = data.get("internal_key")  # optional: generated from the name when omitted
+    if key is not None and not ATTRIBUTE_KEY.match(str(key)):
         raise ApiError(
             400,
             "validation_error",
             "Use lowercase letters, digits and underscores, starting with a letter.",
             "internal_key",
         )
-    name = _name(data)
     data_type = data.get("data_type")
     if data_type not in AttributeDataType.values:
         raise ApiError(400, "validation_error", "Choose a data type.", "data_type")
     options = _clean_options(data_type, data.get("options"))
+    unit = _display_text(data, "unit", UNIT_MAX)
+    help_text = _display_text(data, "help_text", HELP_MAX)
     try:
         with transaction.atomic():
             category = Category.objects.select_for_update().filter(pk=category_id).first()
             if category is None:
                 raise ApiError(404, "not_found", "No such category.")
-            if category.attributes.filter(internal_key=key).exists():
+            if key is None:
+                key = generate_attribute_key(category, name)
+            elif category.attributes.filter(internal_key=key).exists():
                 raise IntegrityError
             attribute = Attribute.objects.create(
                 category=category,
@@ -213,6 +253,10 @@ def create_attribute(request: HttpRequest, actor: User, category_id: int, data: 
                 required=data.get("required", False),
                 is_active=data.get("is_active", True),
                 display_order=_next_order(Attribute, category=category),
+                unit=unit,
+                help_text=help_text,
+                is_searchable=data.get("is_searchable", False),
+                show_in_list=data.get("show_in_list", False),
             )
             _record(
                 request,
@@ -254,9 +298,13 @@ def update_attribute(
             attribute.name = _name(data)
         if "options" in data:
             attribute.options = _clean_options(attribute.data_type, data["options"])
-        for flag in ("required", "is_active"):
+        for flag in ("required", "is_active", "is_searchable", "show_in_list"):
             if flag in data:
                 setattr(attribute, flag, data[flag])
+        if "unit" in data:
+            attribute.unit = _display_text(data, "unit", UNIT_MAX)
+        if "help_text" in data:
+            attribute.help_text = _display_text(data, "help_text", HELP_MAX)
         attribute.save()
         _record(
             request,
@@ -302,6 +350,16 @@ def reorder_attributes(
 # ---- item attribute values ------------------------------------------------------------------------------
 
 
+def _check_date(value: Any) -> str:
+    """ISO 8601 calendar date YYYY-MM-DD, a real day (no 2026-02-30). Stored as the same text."""
+    if isinstance(value, str) and ISO_DATE.match(value.strip()):
+        try:
+            return date.fromisoformat(value.strip()).isoformat()
+        except ValueError:
+            pass
+    raise ValueError("Enter a date as YYYY-MM-DD.")
+
+
 def _check_value(attribute: Attribute, value: Any) -> Any:
     kind = attribute.data_type
     if kind == AttributeDataType.TEXT and isinstance(value, str) and value.strip():
@@ -323,6 +381,8 @@ def _check_value(attribute: Attribute, value: Any) -> Any:
             return str(number)  # JSON keeps it exact as text
     if kind == AttributeDataType.BOOLEAN and isinstance(value, bool):
         return value
+    if kind == AttributeDataType.DATE:
+        return _check_date(value)
     if kind == AttributeDataType.SELECT and value in attribute.options:
         return value
     multi_ok = (
@@ -377,3 +437,45 @@ def missing_required(category: Category, values: dict[str, Any]) -> dict[str, li
         for a in category.attributes.filter(required=True, is_active=True)
         if a.internal_key not in values
     }
+
+
+# ---- field definitions (drives the item form; B11.3) ----------------------------------------------------
+
+# The item's own columns, offered before the category's attributes. They are not category-specific.
+_COMMON_FIELDS = [
+    ("name", "Name", "text", True, "Identity"),
+    ("brand_id", "Brand", "integer", True, "Identity"),
+    ("description", "Description", "text", False, "Details"),
+    ("show_on_website", "Show on website", "boolean", False, "Details"),
+    ("search_keywords", "Search keywords", "text", False, "Details"),
+]
+_FORM_TYPE: dict[str, str] = {
+    AttributeDataType.TEXT: "text",
+    AttributeDataType.NUMBER: "integer",
+    AttributeDataType.DECIMAL: "decimal",
+    AttributeDataType.BOOLEAN: "boolean",
+    AttributeDataType.SELECT: "choice",
+    AttributeDataType.MULTISELECT: "choice",
+    AttributeDataType.DATE: "text",  # the legacy field-definition enum has no date; a date is sent as text
+}
+
+
+def field_definitions(category: Category) -> list[dict[str, Any]]:
+    """Common item fields plus the category's active attributes, in display order. Nothing is hard-coded."""
+    common = [
+        {"key": k, "label": label, "type": kind, "required": required, "group": group, "in_key_specs": False}
+        for k, label, kind, required, group in _COMMON_FIELDS
+    ]
+    from_attributes = [
+        {
+            "key": a.internal_key,
+            "label": a.name,
+            "type": _FORM_TYPE[a.data_type],
+            "required": a.required,
+            "choices": list(a.options),
+            "group": None,
+            "in_key_specs": False,
+        }
+        for a in category.attributes.filter(is_active=True)
+    ]
+    return common + from_attributes

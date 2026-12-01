@@ -12,12 +12,24 @@ from audit.models import AuditEvent
 from config.errors import ApiError
 from inventory import category_services as svc
 from inventory.models import Attribute, AttributeDataType, Brand, Category, Item
+from tests import factories
 from tests.api import call, client_as
-from tests.test_items_api import ITEMS, body
+from tests.test_items_api import ITEMS
 
 CATS = "/api/v1/categories/"
 ALLOWED = ("sa", "wa")
 REFUSED = ("ba", "fs")
+
+
+def body(brand: Brand, **over: Any) -> dict[str, Any]:
+    """An item in the plain "Laptop" category: it has only the attributes a test adds itself."""
+    data: dict[str, Any] = {
+        "name": "Test item",
+        "category_id": factories.category("Laptop").pk,
+        "brand_id": brand.pk,
+    }
+    data.update(over)
+    return data
 
 
 def attrs_url(category: Category, tail: str = "") -> str:
@@ -26,7 +38,7 @@ def attrs_url(category: Category, tail: str = "") -> str:
 
 @pytest.fixture
 def laptop(db: None) -> Category:
-    return Category.objects.get(internal_key="laptop")
+    return factories.category("Laptop")
 
 
 @pytest.fixture
@@ -44,19 +56,16 @@ def add(category: Category, key: str, kind: str, **over: Any) -> Attribute:
 
 
 def test_attribute_key_is_unique_per_category_but_reusable_in_another(laptop: Category) -> None:
-    other = Category.objects.get(internal_key="accessory")
+    other = factories.category("Accessory")
     add(laptop, "colour", "text")
     add(other, "colour", "text")
     with pytest.raises(IntegrityError):
         add(laptop, "colour", "text")
 
 
-def test_category_internal_key_is_unique_and_seeded_categories_exist(db: None) -> None:
-    assert list(Category.objects.values_list("internal_key", flat=True)) == [
-        "laptop",
-        "laptop-part",
-        "accessory",
-    ]
+def test_a_fresh_database_has_no_categories_and_the_internal_key_is_unique(db: None) -> None:
+    assert Category.objects.count() == 0
+    factories.category("Laptop")
     with pytest.raises(IntegrityError):
         Category.objects.create(internal_key="laptop", name="Dupe")
 
@@ -103,7 +112,7 @@ def test_branch_admin_and_front_staff_cannot_write(
     for method, url, payload in calls:
         response = call(client, method, url, payload)
         assert response.status_code == 403 and response.json()["code"] == "permission_denied", (method, url)
-    assert Category.objects.count() == 3 and Attribute.objects.count() == 1
+    assert Category.objects.count() == 1 and Attribute.objects.count() == 1
     assert not AuditEvent.objects.filter(action__startswith="categor").exists()
     assert not AuditEvent.objects.filter(action__startswith="attribute").exists()
 
@@ -117,7 +126,7 @@ def test_sa_and_wa_create_update_and_deactivate_a_category(users: dict[str, Any]
     created = call(client, "POST", CATS, {"internal_key": "tablet", "name": " Tablet "})
     assert created.status_code == 201, created.content
     data = created.json()
-    assert data["name"] == "Tablet" and data["is_active"] is True and data["display_order"] == 4
+    assert data["name"] == "Tablet" and data["is_active"] is True and data["display_order"] == 1
     assert data["attributes"] == []
     url = f"{CATS}{data['id']}/"
     renamed = call(client, "PATCH", url, {"name": "Tablets"})
@@ -146,16 +155,17 @@ def test_sa_and_wa_create_update_and_deactivate_a_category(users: dict[str, Any]
     ],
 )
 def test_category_bad_input_gets_the_standard_error(
-    users: dict[str, Any], payload: dict[str, Any], field: str
+    users: dict[str, Any], laptop: Category, payload: dict[str, Any], field: str
 ) -> None:
     response = call(client_as(users["sa"]), "POST", CATS, payload)
     assert response.status_code in (400, 409), response.content
     assert field in [e["field"] for e in response.json()["errors"]]
-    assert Category.objects.count() == 3
+    assert Category.objects.count() == 1
 
 
 def test_category_patch_rules(users: dict[str, Any], laptop: Category) -> None:
     sa = client_as(users["sa"])
+    factories.category("Accessory")
     url = f"{CATS}{laptop.pk}/"
     assert call(sa, "PATCH", url, {}).status_code == 400
     assert call(sa, "PATCH", url, {"internal_key": "computer"}).json()["errors"][0]["field"] == "internal_key"
@@ -188,6 +198,8 @@ def test_idempotent_create_replays_and_conflicting_body_is_refused(users: dict[s
 @pytest.mark.parametrize("role", ALLOWED)
 def test_reorder_categories(users: dict[str, Any], role: str) -> None:
     client = client_as(users[role])
+    for name in ("Laptop", "Laptop Part", "Accessory"):
+        factories.category(name)
     ids = list(Category.objects.order_by("display_order").values_list("pk", flat=True))
     new_order = [ids[2], ids[0], ids[1]]
     response = call(client, "POST", f"{CATS}reorder/", {"ids": new_order})
@@ -243,10 +255,9 @@ def test_sa_and_wa_manage_attributes(users: dict[str, Any], laptop: Category, ro
     [
         ({"internal_key": "Ram", "name": "RAM", "data_type": "text"}, "internal_key"),
         ({"internal_key": "ram-gb", "name": "RAM", "data_type": "text"}, "internal_key"),
-        ({"name": "RAM", "data_type": "text"}, "internal_key"),
         ({"internal_key": "ram", "data_type": "text"}, "name"),
         ({"internal_key": "ram", "name": "RAM"}, "data_type"),
-        ({"internal_key": "ram", "name": "RAM", "data_type": "date"}, "data_type"),
+        ({"internal_key": "ram", "name": "RAM", "data_type": "datetime"}, "data_type"),
         ({"internal_key": "ram", "name": "RAM", "data_type": "select"}, "options"),
         ({"internal_key": "ram", "name": "RAM", "data_type": "select", "options": ["a", "A"]}, "options"),
         ({"internal_key": "ram", "name": "RAM", "data_type": "text", "options": ["a"]}, "options"),
@@ -269,7 +280,7 @@ def test_duplicate_attribute_key_in_a_category_is_a_conflict(users: dict[str, An
     assert call(sa, "POST", attrs_url(laptop), payload).status_code == 201
     dup = call(sa, "POST", attrs_url(laptop), payload)
     assert dup.status_code == 409 and dup.json()["errors"][0]["field"] == "internal_key"
-    other = Category.objects.get(internal_key="accessory")
+    other = factories.category("Accessory")
     assert call(sa, "POST", attrs_url(other), payload).status_code == 201  # same key, other category
     assert call(sa, "POST", attrs_url(Category(pk=99999)), payload).status_code == 404
 
@@ -284,7 +295,7 @@ def test_attribute_key_and_type_are_fixed_and_it_must_belong_to_the_category(
     assert call(sa, "PATCH", url, {"data_type": "number"}).json()["errors"][0]["field"] == "data_type"
     assert call(sa, "PATCH", url, {}).status_code == 400
     assert call(sa, "PATCH", url, {"options": ["x"]}).status_code == 400  # text has no options
-    other = Category.objects.get(internal_key="accessory")
+    other = factories.category("Accessory")
     assert call(sa, "PATCH", attrs_url(other, f"{attribute.pk}/"), {"name": "X"}).status_code == 404
     assert call(sa, "PATCH", attrs_url(laptop, "99999/"), {"name": "X"}).status_code == 404
 
@@ -298,7 +309,7 @@ def test_reorder_attributes(users: dict[str, Any], laptop: Category, role: str) 
     assert done.status_code == 200 and [x["internal_key"] for x in done.json()] == ["c", "a", "b"]
     assert [x["internal_key"] for x in client.get(attrs_url(laptop)).json()] == ["c", "a", "b"]
     assert AuditEvent.objects.filter(action="attributes_reordered", actor_id=users[role].pk).count() == 1
-    other = add(Category.objects.get(internal_key="accessory"), "z", "text")
+    other = add(factories.category("Accessory"), "z", "text")
     for bad in ([a.pk], [a.pk, b.pk, other.pk], [a.pk, a.pk, b.pk, c.pk]):
         assert call(client, "POST", url, {"ids": bad}).status_code == 400, bad
     assert call(client, "POST", attrs_url(Category(pk=99999), "reorder/"), {"ids": [1]}).status_code == 404
@@ -438,7 +449,7 @@ def test_inactive_category_cannot_be_chosen_for_a_new_item_but_existing_items_ke
     refused = call(sa, "POST", ITEMS, body(brand))
     assert refused.status_code == 400 and refused.json()["errors"][0]["field"] == "category_id"
     assert call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"name": "Still editable"}).status_code == 200
-    other = Category.objects.get(internal_key="accessory")
+    other = factories.category("Accessory")
     Category.objects.filter(pk=other.pk).update(is_active=False)
     moved = call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"category_id": other.pk})
     assert moved.status_code == 400
@@ -448,7 +459,7 @@ def test_changing_category_drops_values_of_the_old_schema(
     users: dict[str, Any], laptop: Category, brand: Brand
 ) -> None:
     schema(laptop)
-    other = Category.objects.get(internal_key="accessory")
+    other = factories.category("Accessory")
     add(other, "colour", "text")
     sa = client_as(users["sa"])
     item = create_item(sa, brand, {"label": "X"}).json()
@@ -469,9 +480,7 @@ def test_required_attributes_block_activation_only(
     add(laptop, "label", "text", required=True)
     add(laptop, "colour", "text", required=True, is_active=False)  # inactive: never required
     sa = client_as(users["sa"])
-    item = create_item(
-        sa, brand, {}, key_specs={"processor": "i5", "ram_gb": 8, "storage_gb": 256, "storage_type": "HDD"}
-    )
+    item = create_item(sa, brand, {})
     assert item.status_code == 201  # a draft may be incomplete
     Item.objects.filter(pk=item.json()["id"]).update(image="items/x.png")
     url = f"{ITEMS}{item.json()['id']}/status/"
@@ -497,8 +506,16 @@ def test_item_edit_audit_records_the_attribute_values(
 
 
 def test_every_data_type_is_covered_by_the_validator(db: None) -> None:
-    assert set(AttributeDataType.values) == {"text", "number", "decimal", "boolean", "select", "multiselect"}
-    category = Category.objects.get(internal_key="laptop")
+    assert set(AttributeDataType.values) == {
+        "text",
+        "number",
+        "decimal",
+        "boolean",
+        "select",
+        "multiselect",
+        "date",
+    }
+    category = factories.category("Laptop")
     schema(category)
     assert svc.validate_attribute_values(category, {"cores": 0, "weight": "0.50"}) == {
         "cores": 0,
@@ -510,6 +527,8 @@ def test_every_data_type_is_covered_by_the_validator(db: None) -> None:
 def test_reorder_replay_with_the_same_key_returns_the_first_list(users: dict[str, Any]) -> None:
     """Regression: the idempotency replay used to crash (500) when the stored answer was a list."""
     client = client_as(users["sa"])
+    for name in ("Laptop", "Laptop Part", "Accessory"):
+        factories.category(name)
     ids = list(Category.objects.order_by("display_order").values_list("pk", flat=True))
     key = uuid.uuid4()
     first = call(client, "POST", f"{CATS}reorder/", {"ids": ids[::-1]}, key=key)
