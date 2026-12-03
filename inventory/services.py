@@ -21,7 +21,7 @@ from rest_framework.exceptions import ValidationError
 from accounts.models import LoginIdSequence, User
 from audit.services import record_event
 from config.errors import ApiError
-from inventory.category_services import missing_required, validate_attribute_values
+from inventory.category_services import derive_item_name, missing_required, validate_attribute_values
 from inventory.models import Brand, Category, Item, ItemPrice, ItemStatus
 from inventory.pricing import resolve_base_range, save_base_range
 from roles.permissions import require_action
@@ -31,7 +31,8 @@ from stock_ledger.models import StockMovement
 from transfers.models import DispatchLine
 from warehouse.models import GoodsReceiptLine
 
-REQUIRED_ON_CREATE = ("name", "category_id", "brand_id")
+REQUIRED_ON_CREATE = ("category_id",)  # B13.21: no name; B13.20: the brand is optional until B14.3
+DEFAULT_BRAND = "Unbranded"
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 IMAGE_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
 
@@ -105,9 +106,7 @@ def item_in_use(item: Item) -> bool:
 
 def _clean(data: dict[str, Any], item: Item | None) -> dict[str, Any]:
     """Resolve and check references and key specs; returns the model fields to set."""
-    if data.get("key_specs"):  # retired field: only an empty value is accepted until it leaves the contract
-        raise ApiError(400, "validation_error", "key_specs is retired: send dynamic_attributes.", "key_specs")
-    skipped = ("min_price", "max_price", "key_specs", "dynamic_attributes")
+    skipped = ("min_price", "max_price", "dynamic_attributes")
     changes = {k: v for k, v in data.items() if k not in skipped}
     category = item.category if item else None
     if "category_id" in changes:
@@ -124,6 +123,8 @@ def _clean(data: dict[str, Any], item: Item | None) -> dict[str, Any]:
         if brand is None or (not brand.is_active and (item is None or item.brand_id != brand.pk)):
             raise ApiError(400, "validation_error", "Choose an active brand.", "brand_id")
         changes["brand"] = brand
+    elif item is None:  # the item form no longer asks for a brand: use the placeholder until B14.3 removes it
+        changes["brand"] = Brand.objects.get_or_create(name=DEFAULT_BRAND)[0]
     if "dynamic_attributes" in data or item is None or category != item.category:
         # a category change drops the old values: they belong to another schema
         same = item is not None and category == item.category
@@ -189,6 +190,7 @@ def create_item(request: HttpRequest, actor: User, data: dict[str, Any]) -> tupl
         with transaction.atomic():
             fields = _clean(data, None)
             fields["sku"] = fields.get("sku") or _next_sku()
+            fields["name"] = derive_item_name(fields["category"], fields["dynamic_attributes"], fields["sku"])
             item = Item.objects.create(status=ItemStatus.DRAFT, created_by=actor, updated_by=actor, **fields)
             save_base_range(item, resolve_base_range(data, None), actor)
             _audit(request, actor, "item_created", item, after=snapshot(item))
@@ -219,6 +221,11 @@ def update_item(
             fields = _clean(data, item)
             if fields.get("sku", item.sku) != item.sku and item_in_use(item):
                 raise ApiError(400, "validation_error", "The SKU cannot change once the item is used.", "sku")
+            fields["name"] = derive_item_name(
+                fields.get("category", item.category),
+                fields.get("dynamic_attributes", item.dynamic_attributes),
+                fields.get("sku", item.sku),
+            )
             for name, value in fields.items():
                 setattr(item, name, value)
             item.updated_by = actor

@@ -24,6 +24,11 @@ class MovementType(models.TextChoices):
     RESOLUTION_DAMAGE = "resolution_damage"
     SALE = "sale"
     SALE_CANCELLATION = "sale_cancellation"
+    DISPATCH_RETURN = "dispatch_return"  # B13.1: a rejected dispatch's reserved stock released at the sender
+    ADJUSTMENT_DAMAGE = "adjustment_damage"  # B13.11: warehouse adjustments, reason required
+    ADJUSTMENT_LOSS = "adjustment_loss"
+    ADJUSTMENT_FOUND = "adjustment_found"
+    ADJUSTMENT_COUNT = "adjustment_count"
 
 
 class SourceType(models.TextChoices):
@@ -33,6 +38,7 @@ class SourceType(models.TextChoices):
     SALE = "sale"
     SALE_CANCELLATION = "sale_cancellation"
     CSV_IMPORT = "csv_import"
+    STOCK_ADJUSTMENT = "stock_adjustment"
 
 
 class StockMovement(AppendOnlyModel):

@@ -19,7 +19,7 @@ def test_a_fresh_database_has_no_categories_attributes_or_items() -> None:
 def test_category_lists_are_empty_for_every_role_on_a_fresh_system(users: dict[str, Any], role: str) -> None:
     client = client_as(users[role])
     assert client.get("/api/v1/categories/").json() == []
-    assert client.get("/api/v1/item-categories/").json() == []
+    assert client.get("/api/v1/item-categories/").status_code == 404  # removed by B13.4
 
 
 @pytest.mark.django_db

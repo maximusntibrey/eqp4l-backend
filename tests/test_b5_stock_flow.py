@@ -445,7 +445,7 @@ def test_resolution_covering_the_shortfall_clears_the_flag(
     assert call(client_as(users["sa"]), "GET", f"{TRF}{d['id']}/").json()["has_open_discrepancy"] is False
 
 
-def test_reject_credits_nothing_and_keeps_everything_reserved(
+def test_reject_credits_nothing_and_returns_everything_to_the_sender(
     users: dict[str, Any], locations: Any, items: dict[str, Item]
 ) -> None:
     d = make_dispatch(users, locations, items)
@@ -455,9 +455,11 @@ def test_reject_credits_nothing_and_keeps_everything_reserved(
     response = call(ba, "POST", f"{TRF}{d['id']}/receive/", {"decision": "reject", "reason": "wrong goods"})
     assert response.status_code == 200
     body = response.json()
-    assert body["status"] == "rejected" and body["has_open_discrepancy"] is True
-    assert body["receive_note"] == "wrong goods" and [ln["shortfall"] for ln in body["lines"]] == [10, 5]
-    assert bal(locations["wh"], items["x"]) == (20, 10) and bal(locations["a"], items["x"]) == (0, 0)
+    # B13.1 (CR3): the reserved stock is back at the sender in the same transaction, no open shortfall
+    assert body["status"] == "rejected" and body["has_open_discrepancy"] is False
+    assert body["receive_note"] == "wrong goods" and [ln["shortfall"] for ln in body["lines"]] == [0, 0]
+    assert [ln["qty_rejected"] for ln in body["lines"]] == [10, 5]
+    assert bal(locations["wh"], items["x"]) == (20, 0) and bal(locations["a"], items["x"]) == (0, 0)
     assert not StockMovement.objects.filter(movement_type=MovementType.DISPATCH_RECEIPT).exists()
     assert AuditEvent.objects.filter(action="dispatch_rejected", target_ref=d["reference"]).exists()
 

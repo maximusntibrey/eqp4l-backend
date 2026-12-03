@@ -3,8 +3,8 @@
 `ROLE_ACTIONS` is the table's MVP matrix reduced to the contract's ActionPermission codes.
 Branch rules (section 2) are checked by `can_act_in` / `require_location`.
 
-B12.1: the CR2 matrix (PERMISSION_TABLE.md section A, rows M1 to M24) is encoded here; `central_warehouse` is
-the Super-Admin-level role over every warehouse (D10).
+B12.1: the CR2 matrix (PERMISSION_TABLE.md section A, rows M1 to M26) is encoded here; `central_warehouse` is
+the warehouse side of Warehouse Admin over every warehouse (D10, OQ-52).
 """
 
 from typing import Any
@@ -58,6 +58,8 @@ ACTIONS = [
     "price_requests.decide",  # M19: approve or reject price change requests (SA, WA)
     "price_requests.view",  # M20: SA, WA all; BA the own branch's
     "notifications.view",  # B12.10: read and mark read one's own notifications (every role)
+    "customers.view",  # M25 (B13.18): SA, WA all customers; BA, FS only customers of the own branch's sales
+    "customers.edit",  # M26 (B13.18): SA, WA
 ]
 
 _EVERYONE = {
@@ -95,11 +97,14 @@ ROLE_ACTIONS: dict[str, frozenset[str]] = {
             "reports.stock",
             "price_requests.decide",
             "price_requests.view",
+            "customers.view",
+            "customers.edit",
         }
     ),
-    # Super-Admin-level over every warehouse (owner decision 2026-11-30, D10): the warehouse side of WA across
-    # all warehouses (see `can_act_in`). No selling, no user management, no cost, no catalogue or price
-    # administration, no audit or dashboard. The exact list is a default awaiting the owner (tasks.md D10).
+    # The warehouse side of WA across every warehouse (owner 2026-11-30 D10, signed 2026-12-01 OQ-52; see
+    # `can_act_in`). No selling, no user management, no cost, no catalogue, price or customer rights, no
+    # audit,
+    # no dashboard, no shortfall resolution. It still READS items for Find and stock lines (`items.view`).
     c.CENTRAL_WAREHOUSE: frozenset(
         _EVERYONE
         | {
@@ -129,12 +134,19 @@ ROLE_ACTIONS: dict[str, frozenset[str]] = {
             "reports.stock",
             "price_requests.submit",
             "price_requests.view",
+            "customers.view",  # M25: customers of the own branch's sales only
         }  # own branch (OQ-5)
     ),
     # M6: Front Staff have no warehouse or dispatch reads. M11: they cannot approve receipts.
     c.FRONT_STAFF: frozenset(
         (_EVERYONE - {"dispatches.view"})
-        | {"working_branch.select", "dispatches.waiting", "sales.record", "receipts.download"}
+        | {
+            "working_branch.select",
+            "dispatches.waiting",
+            "sales.record",
+            "receipts.download",
+            "customers.view",
+        }
     ),
 }
 # Per-person grants are retired by CR2 (D12): `receive_stock` and `manage_prices` no longer add any action

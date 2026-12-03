@@ -14,17 +14,13 @@ from rest_framework.views import APIView
 
 from accounts.models import User
 from accounts.serializers import ErrorSerializer
-from config.errors import ApiError
 from config.idempotency import idempotent
 from inventory import services
-from inventory.category_services import field_definitions
-from inventory.models import Brand, Category, Item
+from inventory.models import Brand, Item
 from inventory.pricing import effective_ranges
 from inventory.serializers import (
     BrandSerializer,
     BrandWriteSerializer,
-    CategorySerializer,
-    FieldDefinitionSerializer,
     ImageSerializer,
     ItemQuerySerializer,
     ItemSerializer,
@@ -44,19 +40,6 @@ CREATE_ERRORS = {400: ERROR, 401: ERROR, 403: ERROR, 409: ERROR}
 def _by_method(request: Request, read: str, write: str) -> list[BasePermission]:
     action = read if request.method == "GET" else write
     return [p() for p in action_permissions(action)]
-
-
-class CategoryListView(APIView):
-    permission_classes = action_permissions("items.view")
-
-    @extend_schema(
-        operation_id="itemCategoriesList",
-        tags=["items"],
-        responses={200: CategorySerializer(many=True), 401: ERROR},
-    )
-    def get(self, request: Request) -> Response:
-        categories = Category.objects.prefetch_related("attributes").order_by("display_order", "id")
-        return Response(CategorySerializer(categories, many=True).data)
 
 
 class BrandListCreateView(APIView):
@@ -116,33 +99,19 @@ class BrandDetailView(APIView):
 def price_context(request: Request, item_ids: list[int]) -> dict[str, Any]:
     """Serializer context for role-aware prices.
 
-    A caller without `prices.view_all_ranges` (BA, FS) is shown the effective price of their working branch
-    (override, else base). SA and WA see the base range here and manage overrides through price-overrides.
+    A caller without `prices.view_all_ranges` (BA, FS) is shown the effective range of their working branch
+    (override, else base), minimum included (M4). SA and WA see the base range here and manage overrides
+    through price-overrides. Anyone else (central_warehouse) sees the maximum only: no `show_min`.
     """
     user = cast(User, request.user)
     if has_action(user, "prices.view_all_ranges"):
+        return {"show_min": True}
+    if not has_action(user, "sales.record"):  # only the selling roles hold a branch range (M4)
         return {}
     location_id = working_location_id(user, request.session)
     if location_id is None:
         return {}
-    return {"effective": effective_ranges(item_ids, location_id)}
-
-
-class FieldDefinitionListView(APIView):
-    permission_classes = action_permissions("items.view")
-
-    @extend_schema(
-        operation_id="itemFieldDefinitionsList",
-        tags=["items"],
-        parameters=[OpenApiParameter("category_id", OpenApiTypes.INT, required=True)],
-        responses={200: FieldDefinitionSerializer(many=True), 400: ERROR, 401: ERROR},
-    )
-    def get(self, request: Request) -> Response:
-        raw = request.query_params.get("category_id", "")
-        category = Category.objects.filter(pk=raw).first() if raw.isdigit() else None
-        if category is None:
-            raise ApiError(400, "validation_error", "Choose a category.", "category_id")
-        return Response(FieldDefinitionSerializer(field_definitions(category), many=True).data)
+    return {"effective": effective_ranges(item_ids, location_id), "show_min": True}
 
 
 class _ItemListBase(generics.GenericAPIView[Item]):

@@ -3,7 +3,6 @@ from django.urls import path
 from inventory import category_views, import_views, price_views, stock_views, views
 
 urlpatterns = [
-    path("item-categories/", views.CategoryListView.as_view(), name="item-categories"),
     path("categories/", category_views.CategoryManageListView.as_view(), name="categories"),
     path("categories/reorder/", category_views.CategoryReorderView.as_view(), name="categories-reorder"),
     path("categories/<int:id>/", category_views.CategoryManageDetailView.as_view(), name="category-detail"),
@@ -24,7 +23,6 @@ urlpatterns = [
     ),
     path("brands/", views.BrandListCreateView.as_view(), name="brands"),
     path("brands/<int:id>/", views.BrandDetailView.as_view(), name="brand-detail"),
-    path("item-field-definitions/", views.FieldDefinitionListView.as_view(), name="item-field-definitions"),
     path("item-imports/", import_views.ItemImportView.as_view(), name="item-imports"),
     path("items/", views.ItemListCreateView.as_view(), name="items"),
     path("costed-items/", views.CostedItemListView.as_view(), name="costed-items"),

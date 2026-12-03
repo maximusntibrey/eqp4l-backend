@@ -33,7 +33,7 @@ GETS = [
     "/api/v1/branches/",
     "/api/v1/users/",
     "/api/v1/dashboard/",
-    "/api/v1/item-categories/",
+    "/api/v1/categories/",
     "/api/v1/brands/",
     "/api/v1/items/",
     "/api/v1/costed-items/",
@@ -210,7 +210,7 @@ def cycles(s: Smoke) -> None:
         category = category or make_category(s, tag)
         brand = brand or make_brand(s, tag)
     if category:
-        s.call("GET", f"/api/v1/item-field-definitions/?category_id={category['id']}")
+        s.call("GET", f"/api/v1/categories/{category['id']}/")
     if "items.manage" in permissions and category and brand:
         values = (
             {"note": f"smoke {tag}"} if first(category.get("attributes", []), internal_key="note") else {}
@@ -219,7 +219,6 @@ def cycles(s: Smoke) -> None:
             "POST",
             "/api/v1/items/",
             {
-                "name": f"Smoke {tag}",
                 "category_id": category["id"],
                 "brand_id": brand["id"],
                 "dynamic_attributes": values,
@@ -230,7 +229,7 @@ def cycles(s: Smoke) -> None:
             s.call(
                 "PATCH",
                 f"/api/v1/items/{item['id']}/",
-                {"description": f"SMK-{tag}-b"},
+                {"min_price": "10.00", "max_price": "20.00"},
                 expect_refusal_ok=False,
             )
     if "users.manage" in permissions:

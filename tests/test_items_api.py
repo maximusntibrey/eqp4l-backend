@@ -35,7 +35,6 @@ def brand(db: None) -> Brand:
 def body(brand: Brand, **over: Any) -> dict[str, Any]:
     category = factories.laptop()
     data: dict[str, Any] = {
-        "name": "HP 250 G9 i5 16GB 512GB",
         "category_id": category.pk,
         "brand_id": brand.pk,
         "dynamic_attributes": dict(SPECS),
@@ -70,33 +69,27 @@ def make_item(client: Any, brand: Brand, **over: Any) -> dict[str, Any]:
 # ---- reference data ----
 
 
-def test_categories_with_attributes_and_field_definitions_for_everyone(users: dict[str, Any]) -> None:
+def test_categories_with_attributes_for_everyone_and_the_old_endpoints_are_gone(
+    users: dict[str, Any],
+) -> None:
     for key in ("sa", "wa", "ba", "fs"):
-        assert client_as(users[key]).get("/api/v1/item-categories/").json() == []  # a fresh system has none
-    laptop = factories.laptop()
+        assert client_as(users[key]).get("/api/v1/categories/").json() == []  # a fresh system has none
+    factories.laptop()
     factories.category("Accessory")
     for key in ("sa", "wa", "ba", "fs"):
-        cats = client_as(users[key]).get("/api/v1/item-categories/").json()
+        cats = client_as(users[key]).get("/api/v1/categories/").json()
         assert [x["name"] for x in cats] == ["Laptop", "Accessory"] and all(x["is_active"] for x in cats)
         assert len(cats[0]["attributes"]) == len(factories.SAMPLE_ATTRIBUTES) and cats[1]["attributes"] == []
-    defs = client_as(users["fs"]).get("/api/v1/item-field-definitions/", {"category_id": laptop.pk}).json()
-    by_key = {d["key"]: d for d in defs}
-    # the definitions come from the category's attributes (B11.3); nothing is stored inside key_specs any more
-    assert by_key["ram_gb"]["type"] == "integer" and by_key["ram_gb"]["required"] is True
-    assert by_key["storage_type"]["type"] == "choice" and by_key["storage_type"]["choices"][0] == "NVMe SSD"
-    assert not any(d["in_key_specs"] for d in defs)
-    assert by_key["name"]["in_key_specs"] is False
-    assert call(client_as(users["fs"]), "GET", "/api/v1/item-field-definitions/").status_code == 400
-    assert (
-        call(
-            client_as(users["fs"]), "GET", "/api/v1/item-field-definitions/", {"category_id": 9999}
-        ).status_code
-        == 400
-    )
+    # B13.4: the deprecated endpoints are removed, and the item no longer carries key_specs
+    fs = client_as(users["fs"])
+    assert fs.get("/api/v1/item-categories/").status_code == 404
+    assert fs.get("/api/v1/item-field-definitions/", {"category_id": 1}).status_code == 404
+    made = make_item(client_as(users["sa"]), Brand.objects.create(name="Any"))
+    assert "key_specs" not in made and "key_specs" not in fs.get(f"{ITEMS}{made['id']}/").json()
 
 
 def test_unauthenticated_requests_are_refused(api: Any) -> None:
-    for url in (ITEMS, "/api/v1/costed-items/", "/api/v1/brands/", "/api/v1/item-categories/"):
+    for url in (ITEMS, "/api/v1/costed-items/", "/api/v1/brands/", "/api/v1/categories/"):
         assert api.get(url).status_code == 401
 
 
@@ -111,9 +104,9 @@ def test_sa_and_wa_create_a_draft_with_a_generated_sku(
     assert created["status"] == "draft" and created["sku"].startswith("SKU-") and len(created["sku"]) == 10
     assert created["average_cost"] is None and created["warnings"] == [] and created["selling_price"] is None
     assert created["min_price"] is None and created["max_price"] is None
-    assert created["dynamic_attributes"] == SPECS and created["key_specs"] == {}
+    assert created["dynamic_attributes"] == SPECS and "key_specs" not in created
     assert created["brand_name"] == "HP" and created["image_url"] is None
-    second = make_item(client_as(users[role]), brand, name="Another")
+    second = make_item(client_as(users[role]), brand)
     assert int(second["sku"][4:]) == int(created["sku"][4:]) + 1
     event = AuditEvent.objects.get(action="item_created", target_ref=created["sku"])
     assert event.actor_id == users[role].pk and event.after_values["status"] == "draft"  # type: ignore[index]
@@ -124,7 +117,7 @@ def test_branch_roles_cannot_create_or_edit(users: dict[str, Any], brand: Brand,
     client = client_as(users[role])
     assert call(client, "POST", ITEMS, body(brand)).status_code == 403
     item = make_item(client_as(users["sa"]), brand)
-    assert call(client, "PATCH", f"{ITEMS}{item['id']}/", {"name": "X"}).status_code == 403
+    assert call(client, "PATCH", f"{ITEMS}{item['id']}/", {"dynamic_attributes": {}}).status_code == 403
     assert call(client, "POST", f"{ITEMS}{item['id']}/status/", {"status": "active"}).status_code == 403
     assert upload(client, item["id"], png()).status_code == 403
     assert call(client, "POST", "/api/v1/brands/", {"name": "Z"}).status_code == 403
@@ -141,11 +134,11 @@ def test_generated_sku_skips_a_number_an_import_already_took(users: dict[str, An
     sa = client_as(users["sa"])
     first = make_item(sa, brand)
     next_number = int(first["sku"][4:]) + 1
-    make_item(sa, brand, sku=f"SKU-{next_number:06d}", name="Imported")
-    assert int(make_item(sa, brand, name="Third")["sku"][4:]) == next_number + 1
+    make_item(sa, brand, sku=f"SKU-{next_number:06d}")
+    assert int(make_item(sa, brand)["sku"][4:]) == next_number + 1
 
 
-@pytest.mark.parametrize("missing", ["name", "category_id", "brand_id"])
+@pytest.mark.parametrize("missing", ["category_id"])  # B13.20/B13.21: the name goes, the brand is optional
 def test_missing_required_field_is_a_validation_error(
     users: dict[str, Any], brand: Brand, missing: str
 ) -> None:
@@ -159,7 +152,8 @@ def test_missing_required_field_is_a_validation_error(
 @pytest.mark.parametrize(
     "over, field",
     [
-        ({"name": "   "}, "name"),
+        ({"name": "My own name"}, "name"),  # B13.21: the name is derived, never entered
+        ({"description": "Nice"}, "description"),  # B13.20: retired form fields are refused
         ({"category_id": 9999}, "category_id"),
         ({"brand_id": 9999}, "brand_id"),
         ({"min_price": "-1.00", "max_price": "5.00"}, "min_price"),
@@ -205,7 +199,7 @@ def test_deactivated_brand_cannot_be_chosen_for_a_new_item(users: dict[str, Any]
 def test_near_duplicate_name_and_model_is_a_warning_not_a_block(users: dict[str, Any], brand: Brand) -> None:
     sa = client_as(users["sa"])
     first = make_item(sa, brand)
-    second = make_item(sa, brand, name="hp 250-g9 i5 16gb 512gb")
+    second = make_item(sa, brand)
     assert [(w["code"], w["item_id"]) for w in second["warnings"]] == [("duplicate_name_model", first["id"])]
     assert Item.objects.count() == 2
 
@@ -220,9 +214,9 @@ def test_the_price_range_is_set_by_super_admin_and_warehouse_admin_by_role(
     wa, sa = client_as(users["wa"]), client_as(users["sa"])
     wa_item = make_item(wa, brand, min_price="3000.00", max_price="3500.00")
     assert wa_item["max_price"] == "3500.00" and wa_item["selling_price"] == "3500.00"
-    sa_item = make_item(sa, brand, name="SA item", min_price="10.00", max_price="3500.5")
+    sa_item = make_item(sa, brand, min_price="10.00", max_price="3500.5")
     assert sa_item["selling_price"] == "3500.50" and sa_item["min_price"] == "10.00"
-    plain = make_item(wa, brand, name="No price")
+    plain = make_item(wa, brand)
     assert (
         call(wa, "PATCH", f"{ITEMS}{plain['id']}/", {"min_price": "10.00", "max_price": "20.00"}).status_code
         == 200
@@ -250,7 +244,7 @@ def test_same_key_other_body_is_409_idempotency_conflict(users: dict[str, Any], 
     sa = client_as(users["sa"])
     key = str(uuid.uuid4())
     call(sa, "POST", ITEMS, body(brand), key=key)
-    clash = call(sa, "POST", ITEMS, body(brand, name="Different"), key=key)
+    clash = call(sa, "POST", ITEMS, body(brand, dynamic_attributes={"ram_gb": 32}), key=key)
     assert clash.status_code == 409 and clash.json()["code"] == "idempotency_conflict"
     assert Item.objects.count() == 1
 
@@ -258,17 +252,20 @@ def test_same_key_other_body_is_409_idempotency_conflict(users: dict[str, Any], 
 def test_user_b_replaying_user_a_key_never_gets_a_stored_body(users: dict[str, Any], brand: Brand) -> None:
     key = str(uuid.uuid4())
     a = call(client_as(users["sa"]), "POST", ITEMS, body(brand), key=key)
-    b = call(client_as(users["wa"]), "POST", ITEMS, body(brand, name="B item"), key=key)
+    b = call(client_as(users["wa"]), "POST", ITEMS, body(brand), key=key)
     assert a.status_code == b.status_code == 201
-    assert b.json()["id"] != a.json()["id"] and b.json()["name"] == "B item"
+    assert b.json()["id"] != a.json()["id"]
     assert Item.objects.count() == 2
 
 
 def test_a_refused_request_stores_nothing_so_a_retry_runs(users: dict[str, Any], brand: Brand) -> None:
     sa, key = client_as(users["sa"]), str(uuid.uuid4())
-    assert call(sa, "POST", ITEMS, body(brand, name=""), key=key).status_code == 400
-    assert call(sa, "POST", ITEMS, body(brand, name=""), key=key).status_code == 400
-    assert call(sa, "POST", ITEMS, body(brand), key=key).status_code == 201  # the refusals stored nothing
+    bad = body(brand, category_id=999999)
+    assert call(sa, "POST", ITEMS, bad, key=key).status_code == 400
+    assert (
+        call(sa, "POST", ITEMS, bad, key=key).status_code == 400
+    )  # the refusal stored nothing: it runs again
+    assert Item.objects.count() == 0
     assert call(sa, "POST", ITEMS, body(brand), key=False).status_code == 400  # header required
 
 
@@ -298,11 +295,10 @@ def test_list_search_filters_and_pagination(users: dict[str, Any], brand: Brand)
     dell = Brand.objects.create(name="Dell")
     part = factories.category("Laptop Part")
     a = make_item(sa, brand)
-    b = make_item(sa, dell, name="Dell Latitude")
+    b = make_item(sa, dell)
     make_item(
         sa,
         brand,
-        name="Battery",
         category_id=part.pk,
         dynamic_attributes={},
     )
@@ -314,7 +310,9 @@ def test_list_search_filters_and_pagination(users: dict[str, Any], brand: Brand)
 
     assert len(ids()) == 3
     assert ids(q="dell") == [b["id"]]  # name or brand
-    assert ids(q=a["sku"]) == [a["id"]] and ids(q="latitude") == [b["id"]]
+    assert ids(q=a["sku"]) == [a["id"]] and sorted(ids(q="core i5")) == sorted(
+        [a["id"], b["id"]]
+    )  # derived name
     assert ids(status="active") == [a["id"]] and len(ids(status="draft")) == 2
     assert ids(brand_id=dell.pk) == [b["id"]] and len(ids(category_id=part.pk)) == 1
     page = ba.get(ITEMS, {"page_size": 2}).json()
@@ -330,15 +328,17 @@ def test_edit_audits_before_and_after_and_validates(users: dict[str, Any], brand
     sa = client_as(users["wa"])
     created = make_item(sa, brand)
     url = f"{ITEMS}{created['id']}/"
-    changed = call(
-        sa, "PATCH", url, {"name": "Renamed", "description": "Nice", "dynamic_attributes": {"ram_gb": 32}}
-    )
-    assert changed.status_code == 200 and changed.json()["name"] == "Renamed"
+    changed = call(sa, "PATCH", url, {"dynamic_attributes": {"ram_gb": 32}})
+    assert (
+        changed.status_code == 200 and changed.json()["name"] != created["name"]
+    )  # the derived name follows
     assert changed.json()["dynamic_attributes"] == {"ram_gb": 32} and "warnings" in changed.json()
     event = AuditEvent.objects.get(action="item_updated", target_ref=created["sku"])
-    assert event.before_values["name"] != "Renamed" and event.after_values["name"] == "Renamed"  # type: ignore[index]
+    assert event.before_values is not None and event.after_values is not None
+    assert event.before_values["name"] == created["name"]
+    assert event.after_values["name"] == changed.json()["name"]
     assert call(sa, "PATCH", url, {"dynamic_attributes": {"ram_gb": "x"}}).status_code == 400
-    assert call(sa, "PATCH", f"{ITEMS}99999/", {"name": "X"}).status_code == 404
+    assert call(sa, "PATCH", f"{ITEMS}99999/", {"dynamic_attributes": {}}).status_code == 404
     other = factories.category("Accessory")
     ok = call(sa, "PATCH", url, {"category_id": other.pk})
     assert (
@@ -354,7 +354,7 @@ def test_an_existing_inactive_brand_stays_but_cannot_be_newly_chosen(
     other = Brand.objects.create(name="Other", is_active=False)
     Brand.objects.filter(pk=brand.pk).update(is_active=False)
     url = f"{ITEMS}{created['id']}/"
-    assert call(wa, "PATCH", url, {"brand_id": brand.pk, "name": "Same brand"}).status_code == 200
+    assert call(wa, "PATCH", url, {"brand_id": brand.pk}).status_code == 200
     assert call(wa, "PATCH", url, {"brand_id": other.pk}).status_code == 400
 
 
@@ -376,14 +376,14 @@ def test_sku_is_immutable_once_used_in_a_transaction(
     )
     refused = call(wa, "PATCH", url, {"sku": "NEW-2"})
     assert refused.status_code == 400 and refused.json()["errors"][0]["field"] == "sku"
-    assert call(wa, "PATCH", url, {"sku": "NEW-1", "name": "Same SKU ok"}).status_code == 200
+    assert call(wa, "PATCH", url, {"sku": "NEW-1"}).status_code == 200
 
 
 def test_discontinued_items_cannot_be_edited(users: dict[str, Any], brand: Brand) -> None:
     wa = client_as(users["wa"])
     created = make_item(wa, brand)
     Item.objects.filter(pk=created["id"]).update(status=ItemStatus.DISCONTINUED)
-    assert call(wa, "PATCH", f"{ITEMS}{created['id']}/", {"name": "X"}).status_code == 409
+    assert call(wa, "PATCH", f"{ITEMS}{created['id']}/", {"dynamic_attributes": {}}).status_code == 409
     assert upload(wa, created["id"], png()).status_code == 409
 
 
@@ -532,9 +532,9 @@ def test_patch_attributes_replaces_the_object(users: dict[str, Any], brand: Bran
     assert call(wa, "PATCH", url, {"dynamic_attributes": {"ram_gb": 8}}).json()["dynamic_attributes"] == {
         "ram_gb": 8
     }  # not merged
-    assert call(wa, "PATCH", url, {"name": "Only name"}).json()["dynamic_attributes"] == {
-        "ram_gb": 8
-    }  # omitted: kept
+    assert call(wa, "PATCH", url, {"min_price": "1.00", "max_price": "2.00"}).json()[
+        "dynamic_attributes"
+    ] == {"ram_gb": 8}  # omitted: kept
 
 
 def test_me_exposes_the_set_price_permission_by_role(users: dict[str, Any]) -> None:

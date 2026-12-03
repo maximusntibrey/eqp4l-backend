@@ -201,3 +201,19 @@ Planning view, not part of the published contract. **BUILT** = the operation exi
 
 ### 0.1.0 (2026-11-23)
 - First publication (B1.3).
+
+## Day 13 additions (BUILT in `openapi.yaml`, version stays 0.9.0, frontend must not sync before 0.10.0)
+
+Unpublished edits recorded on 2026-12-01 (the hash in `openapi.sha256` was rewritten). B14.2 and B14.22 publish them as 0.10.0.
+
+| Change | Step |
+|---|---|
+| New: `POST /assignments/` (several branches in one atomic action), `POST /transfers/` (branch to branch, warehouse to warehouse), `GET/POST /stock-adjustments/`, `GET /stock-adjustments/{id}/` | B13.10, B13.12, B13.11 |
+| `ActionPermission` adds `customers.view`, `customers.edit`; `MovementType` adds `dispatch_return`, `adjustment_damage`, `adjustment_loss`, `adjustment_found`, `adjustment_count`; ledger source `stock_adjustment` | B13.18, B13.1, B13.11 |
+| `Item` adds `min_price` (role-aware, absent for central_warehouse) and `needs_minimum`; `key_specs` removed; `ItemWithCost.min_price` moved to `Item` | B13.6, B13.17, B13.4 |
+| `ItemWrite` is only `sku`, `category_id`, `brand_id` (optional), `dynamic_attributes`, `min_price`, `max_price`; `name`, `description`, `show_on_website`, `search_keywords`, `key_specs`, `selling_price` are 400; the name is derived | B13.20, B13.21 |
+| Removed: `GET /item-categories/`, `GET /item-field-definitions/`, schema `ItemFieldDefinition` (use `/categories/`). The Brand endpoints stay until B14.3 | B13.4 |
+| `SaleCreate` adds `customer` {name, phone, email?, consent_text?} (required) and per-line `unit_price`; `Sale` adds `customer`, per-line `max_price` and `discount`; `CostedSale` lines add `min_price` | B13.9, B13.16, B13.7, B13.8 |
+| Attribute `PATCH` removing a select or multiselect option that items still hold is 409 `conflict` on `options`, with the count | B13.5 |
+| Every write may answer 429 `rate_limited` with `Retry-After` (login and password change per client address, other writes per signed-in user); not yet listed on each operation | B13.3 |
+| Behaviour: a full rejection returns the reserved stock at once (no shortfall); the audit log of a Branch Admin includes Super Admin actions that touch the own branch | B13.1, B14.21 |

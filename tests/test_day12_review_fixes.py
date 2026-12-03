@@ -92,17 +92,19 @@ def test_patch_with_only_max_below_the_stored_min_is_refused(users: dict[str, An
 
 
 @pytest.mark.django_db
-def test_super_admin_price_override_at_a_branch_is_not_visible_to_that_branch_admin(
-    users: dict[str, Any], locations: dict[str, Any], brand: Brand
+def test_super_admin_price_override_at_a_branch_is_visible_to_that_branch_admin_only(
+    make_user: Any, users: dict[str, Any], locations: dict[str, Any], brand: Brand
 ) -> None:
-    """OQ-53 (owner to confirm): scoping is by the ACTING user, so the SA's event at branch A stays hidden."""
+    """OQ-53 (owner, 2026-12-01): an SA price change at a branch IS visible to that branch's BA."""
     item = Item.objects.create(sku="SKU-OQ53", name="Pin", category=_category(), brand=brand, status="active")
     ItemPrice.objects.create(item=item, min_price="80.00", max_price="100.00")
     pricing.set_branch_overrides(None, users["sa"], item.pk, [locations["a"].pk], None, None, "Local market")
     event = AuditEvent.objects.get(action="price_override_set")
     assert event.location_id == locations["a"].pk
     ba = call(client_as(users["ba"]), "GET", "/api/v1/activity-log/")
-    assert "price_override_set" not in {r["action"] for r in ba.json()["results"]}
+    assert "price_override_set" in {r["action"] for r in ba.json()["results"]}
+    other = call(client_as(make_user("branch_admin", "b")), "GET", "/api/v1/activity-log/")
+    assert "price_override_set" not in {r["action"] for r in other.json()["results"]}  # another branch
     sa = call(client_as(users["sa"]), "GET", "/api/v1/activity-log/")
     assert "price_override_set" in {r["action"] for r in sa.json()["results"]}
 

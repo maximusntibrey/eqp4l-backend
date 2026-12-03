@@ -8,6 +8,7 @@ from django.http import HttpRequest
 from accounts.models import User
 from audit.models import AuditEvent
 from branches.models import Location
+from config.clientip import client_ip
 from roles import constants as c
 from roles.services import active_role
 
@@ -15,11 +16,11 @@ SESSION_BRANCH = "working_branch_id"  # branch_access.services.SESSION_KEY
 
 
 def client_meta(request: HttpRequest | None) -> dict[str, Any]:
-    """IP and device of the request. REMOTE_ADDR only: behind a proxy the host must set it."""
+    """IP and device of the request. The IP is the client's, correct behind the host's proxy (B13.3)."""
     if request is None:
         return {"ip": None, "user_agent": ""}
     return {
-        "ip": request.META.get("REMOTE_ADDR") or None,
+        "ip": client_ip(request),
         "user_agent": request.META.get("HTTP_USER_AGENT", "")[:500],
     }
 

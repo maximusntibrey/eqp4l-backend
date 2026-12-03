@@ -3,7 +3,10 @@
 - Super Admin: every event.
 - Warehouse Admin: events by users of the own warehouse (the warehouse's admins, and central_warehouse users
   acting there), including their item, category and price events, which carry no location.
-- Branch Admin: events by users of the own branch (its admins, and the Front Staff who worked there).
+- Branch Admin: events by users of the own branch (its admins, and the Front Staff who worked there), plus the
+  Super Admin's actions that TOUCH the own branch (its stock, sales, prices, and its users), B14.21 (owner
+  OQ-53). Super Admin internal events stay hidden: working-branch choices, logins, and the administration of
+  Super Admins or of other places.
 - Front Staff, central_warehouse and roleless users: nothing (the endpoints refuse them with 403 first).
 
 "Belongs to a place" is the actor's `actor_location`, stored with the event. Rows written before B14.1 have
@@ -40,6 +43,30 @@ def acting_in(location_id: int) -> Q:
     )
 
 
+# Super Admin events that are about the SA's own session, never about a branch (B14.21).
+SA_INTERNAL_ACTIONS = (
+    "working_branch_switched",
+    "login_success",
+    "login_failed",
+    "logout",
+    "password_changed",
+)
+
+
+def sa_touching(location_id: int) -> Q:
+    """Super Admin actions that touch this branch: events recorded at it, and changes to its users.
+
+    A user event has no location, so the target user's place decides. Super Admins have none, so the
+    administration of another Super Admin never matches; nor does anything in `SA_INTERNAL_ACTIONS`.
+    """
+    at_place = Q(location_id=location_id)
+    on_its_user = Q(
+        target_type="user",
+        target_ref__in=User.objects.filter(permanent_location_id=location_id).values("login_id"),
+    )
+    return with_role(c.SUPER_ADMIN) & (at_place | on_its_user) & ~Q(action__in=SA_INTERNAL_ACTIONS)
+
+
 def with_role(role: str) -> Q:
     """Events by a user acting as this role; older rows with no stored role use the actor's current roles."""
     held = UserRole.objects.filter(role__code=role).values("user_id")
@@ -58,5 +85,5 @@ def scoped_events(user: User, session: object, branch_id: int | None = None) -> 
         return qs.none()
     if branch_id is not None and branch_id != own:
         raise ApiError(403, "wrong_branch", "You can only see your own location's activity.")
-    qs = qs.filter(acting_in(own))
+    qs = qs.filter(acting_in(own) | sa_touching(own)) if role == c.BRANCH_ADMIN else qs.filter(acting_in(own))
     return qs.filter(location_id=branch_id) if branch_id else qs

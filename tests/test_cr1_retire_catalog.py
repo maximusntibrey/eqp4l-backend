@@ -79,16 +79,16 @@ def brand(db: None) -> Brand:
 
 
 def test_key_specs_is_retired_but_the_contract_shape_stays(users: dict[str, Any], brand: Brand) -> None:
-    """Contract compatibility until B13.4: key_specs is read as {} and only an empty value is accepted."""
+    """B13.4: key_specs is gone from the item, and writing it is refused (B13.20)."""
     sa = client_as(users["sa"])
     cat = factories.category("Tablet")
-    data = {"name": "Slate", "category_id": cat.pk, "brand_id": brand.pk}
-    created = call(sa, "POST", ITEMS, {**data, "key_specs": {}})
-    assert created.status_code == 201 and created.json()["key_specs"] == {}
-    refused = call(sa, "POST", ITEMS, {**data, "name": "Slate 2", "key_specs": {"ram_gb": 8}})
+    data = {"category_id": cat.pk, "brand_id": brand.pk}
+    created = call(sa, "POST", ITEMS, data)
+    assert created.status_code == 201 and "key_specs" not in created.json()
+    refused = call(sa, "POST", ITEMS, {**data, "key_specs": {"ram_gb": 8}})
     assert refused.status_code == 400 and refused.json()["errors"][0]["field"] == "key_specs"
     row = sa.get(f"{ITEMS}{created.json()['id']}/").json()
-    assert row["key_specs"] == {} and Item.objects.count() == 1
+    assert "key_specs" not in row and Item.objects.count() == 1
     patched = call(sa, "PATCH", f"{ITEMS}{row['id']}/", {"key_specs": {"x": 1}})
     assert patched.status_code == 400
 
@@ -110,14 +110,13 @@ def test_a_brand_new_category_works_end_to_end(users: dict[str, Any], brand: Bra
         "POST",
         ITEMS,
         {
-            "name": "Trail",
             "category_id": made["id"],
             "brand_id": brand.pk,
             "dynamic_attributes": {"wheel_in": 29},
         },
     ).json()
-    defs = sa.get("/api/v1/item-field-definitions/", {"category_id": made["id"]}).json()
-    assert {"wheel_in", "frame"} <= {d["key"] for d in defs}
+    attributes = sa.get(f"/api/v1/categories/{made['id']}/").json()["attributes"]
+    assert {"wheel_in", "frame"} <= {a["internal_key"] for a in attributes}
     # activation depends only on Attribute.required
     assert upload(sa, item["id"], png()).status_code == 200
     url = f"{ITEMS}{item['id']}/status/"
@@ -140,23 +139,25 @@ def test_a_category_without_required_attributes_activates_with_only_an_image(
 ) -> None:
     sa = client_as(users["sa"])
     cat = factories.category("Plain")
-    made = call(sa, "POST", ITEMS, {"name": "P", "category_id": cat.pk, "brand_id": brand.pk}).json()
+    made = call(sa, "POST", ITEMS, {"category_id": cat.pk, "brand_id": brand.pk}).json()
     assert call(sa, "POST", f"{ITEMS}{made['id']}/status/", {"status": "active"}).status_code == 400
     upload(sa, made["id"], png())
     assert call(sa, "POST", f"{ITEMS}{made['id']}/status/", {"status": "active"}).status_code == 200
 
 
-def test_field_definitions_follow_attribute_changes(users: dict[str, Any]) -> None:
+def test_the_category_lists_its_attributes_for_the_item_form(users: dict[str, Any]) -> None:
+    """B13.4: GET /categories/{id}/ replaces the field definitions (required, type, options, active)."""
     cat = factories.category("Gear")
     factories.attribute(cat, "weight", "decimal", required=True)
     factories.attribute(cat, "tags", "multiselect", options=["a", "b"])
     factories.attribute(cat, "old", "text", is_active=False)
-    fs = client_as(users["fs"])
-    defs = {d["key"]: d for d in fs.get("/api/v1/item-field-definitions/", {"category_id": cat.pk}).json()}
-    assert defs["weight"]["type"] == "decimal" and defs["weight"]["required"] is True
-    assert defs["tags"]["type"] == "choice" and defs["tags"]["choices"] == ["a", "b"]
-    assert "old" not in defs  # a deactivated attribute cannot be set, so it is not offered
-    assert {"name", "brand_id"} <= set(defs)
+    shown = {
+        a["internal_key"]: a
+        for a in client_as(users["fs"]).get(f"/api/v1/categories/{cat.pk}/").json()["attributes"]
+    }
+    assert shown["weight"]["data_type"] == "decimal" and shown["weight"]["required"] is True
+    assert shown["tags"]["data_type"] == "multiselect" and shown["tags"]["options"] == ["a", "b"]
+    assert shown["old"]["is_active"] is False  # the form hides it: a deactivated attribute cannot be set
 
 
 # ---- CSV import: columns beyond the base ones are attribute keys of the row's category ----
@@ -191,7 +192,9 @@ def test_csv_attribute_columns_come_from_the_categories(
     good = head + "Trail,Bikes,HP,2,100.00,29,M,true,13.5,bell;light\n"
     done = _csv(sa, good, locations["wh"], dry_run=False)
     assert done.status_code == 200 and done.json()["committed"] is True, done.content
-    values = Item.objects.get(name="Trail").dynamic_attributes
+    values = Item.objects.get(
+        category=cat
+    ).dynamic_attributes  # the name column is ignored: the name is derived
     assert values == {
         "wheel_in": 29,
         "frame": "M",

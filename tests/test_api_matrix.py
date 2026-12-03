@@ -83,6 +83,17 @@ def _override_url(w: dict[str, Any]) -> str:
     return f"/api/v1/items/{w['item'].pk}/price-overrides/{w['a'].pk}/"
 
 
+def _adjustment_url(w: dict[str, Any]) -> str:
+    """Read needs an existing adjustment at the warehouse (written by the Super Admin, in every scope)."""
+    client = client_as(w["users"][SA])
+    body = {"reason_type": "found", "reason": "Matrix", "lines": [{"item_id": w["item"].pk, "quantity": 1}]}
+    made = client.post(
+        "/api/v1/stock-adjustments/", body, format="json", HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4())
+    )
+    assert made.status_code == 201, made.content
+    return f"/api/v1/stock-adjustments/{made.json()['id']}/"
+
+
 # (method, path template) -> (roles that may do it, builder(w, role) -> (url, body, format))
 def u(path: str, **ids: Any) -> str:
     return path.format(**ids)
@@ -174,7 +185,6 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         ),
     ),
     ("GET", "/api/v1/dashboard/"): ({SA, WA, BA}, lambda w, r: ("/api/v1/dashboard/", None, "json")),
-    ("GET", "/api/v1/item-categories/"): (EVERYONE, lambda w, r: ("/api/v1/item-categories/", None, "json")),
     ("GET", "/api/v1/categories/"): (EVERYONE, lambda w, r: ("/api/v1/categories/", None, "json")),
     ("POST", "/api/v1/categories/"): (
         {SA, WA},
@@ -226,14 +236,51 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         {SA, WA},
         lambda w, r: (f"/api/v1/brands/{w['brand'].pk}/", {"name": "HP Inc"}, "json"),
     ),
-    ("GET", "/api/v1/item-field-definitions/"): (
-        EVERYONE,
-        lambda w, r: ("/api/v1/item-field-definitions/", {"category_id": w["item"].category_id}, "json"),
-    ),
     ("GET", "/api/v1/items/"): (EVERYONE, lambda w, r: ("/api/v1/items/", None, "json")),
     ("POST", "/api/v1/items/"): (
         {SA, WA},
-        lambda w, r: ("/api/v1/items/", item_body(w["brand"], name="Matrix New Laptop"), "json"),
+        lambda w, r: ("/api/v1/items/", item_body(w["brand"]), "json"),
+    ),
+    # B13.10, B13.11, B13.12: assignments, adjustments and transfers (matrix M8, M9, M10)
+    ("POST", "/api/v1/assignments/"): (
+        {SA, WA, CW},
+        lambda w, r: (
+            "/api/v1/assignments/",
+            {
+                "branches": [
+                    {"destination_id": w["a"].pk, "lines": [{"item_id": w["item"].pk, "quantity": 1}]}
+                ]
+            },
+            "json",
+        ),
+    ),
+    ("POST", "/api/v1/transfers/"): (
+        {SA, BA},
+        lambda w, r: (
+            "/api/v1/transfers/",
+            {
+                "origin_id": w["a"].pk,
+                "destination_id": w["b"].pk,
+                "lines": [{"item_id": w["item"].pk, "quantity": 1}],
+            },
+            "json",
+        ),
+    ),
+    ("GET", "/api/v1/stock-adjustments/"): (
+        {SA, WA, CW},
+        lambda w, r: ("/api/v1/stock-adjustments/", None, "json"),
+    ),
+    ("POST", "/api/v1/stock-adjustments/"): (
+        {SA, WA, CW},
+        lambda w, r: (
+            "/api/v1/stock-adjustments/",
+            {"reason_type": "found", "reason": "Matrix", "lines": [{"item_id": w["item"].pk, "quantity": 1}]},
+            "json",
+        ),
+    ),
+    ("GET", "/api/v1/stock-adjustments/{id}/"): (
+        {SA, WA, CW},
+        lambda w, r: (_adjustment_url(w), None, "json"),
     ),
     ("GET", "/api/v1/costed-items/"): ({SA, WA}, lambda w, r: ("/api/v1/costed-items/", None, "json")),
     ("GET", "/api/v1/costed-items/{id}/"): (
@@ -359,7 +406,11 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         {SA, BA, FS},
         lambda w, r: (
             "/api/v1/sales/",
-            {"payment_method": "cash", "lines": [{"item_id": w["item"].pk, "quantity": 1}]},
+            {
+                "payment_method": "cash",
+                "customer": {"name": "Ama Mensah", "phone": "0244123456"},
+                "lines": [{"item_id": w["item"].pk, "quantity": 1}],
+            },
             "json",
         ),
     ),
@@ -439,7 +490,14 @@ def w(users: dict[str, Any], locations: dict[str, Any], make_user: Callable[...,
             "lines": [{"line_id": d2["lines"][0]["id"], "qty_received": 1, "qty_accepted": 1}],
         },
     )
-    sale = post("/api/v1/sales/", {"payment_method": "cash", "lines": [{"item_id": item.pk, "quantity": 1}]})
+    sale = post(
+        "/api/v1/sales/",
+        {
+            "payment_method": "cash",
+            "customer": {"name": "Ama Mensah", "phone": "0244123456"},
+            "lines": [{"item_id": item.pk, "quantity": 1}],
+        },
+    )
     return {
         "brand": brand,
         "item": item,

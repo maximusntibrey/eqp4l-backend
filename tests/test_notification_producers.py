@@ -31,13 +31,21 @@ def test_a_rejection_notifies_the_sending_warehouse_admin_only(
 ) -> None:
     d = make_dispatch(users, locations, items)
     assert receive(users, d, {"decision": "reject", "reason": "wrong goods"}).status_code == 200
-    rows = Notification.objects.all()
+    rows = Notification.objects.exclude(type="dispatch_incoming")  # the dispatch itself told the branch
     assert [(n.recipient_id, n.type) for n in rows] == [(users["wa"].pk, "dispatch_rejected")]
     assert rows[0].payload["reference"] == d["reference"] and rows[0].payload["reason"] == "wrong goods"
-    assert rows[0].payload["destination"] == "Branch A" and rows[0].payload["shortfall"] == 15
+    assert (
+        rows[0].payload["destination"] == "Branch A"
+        and rows[0].payload["shortfall"] == 0
+        and rows[0].payload["returned"] == 15
+    )
     feed = call(client_as(users["wa"]), "GET", URL).json()
     assert [n["type"] for n in feed["results"]] == ["dispatch_rejected"]
-    for role in ("ba", "sa", "fs", "cw"):
+    ba_feed = call(client_as(users["ba"]), "GET", URL).json()["results"]
+    assert {n["type"] for n in ba_feed} == {
+        "dispatch_incoming"
+    }  # the receiver hears of the dispatch, not of the rejection
+    for role in ("sa", "fs", "cw"):
         assert call(client_as(users[role]), "GET", URL).json()["results"] == []
 
 
@@ -51,11 +59,11 @@ def test_a_short_receipt_notifies_and_a_full_one_does_not(
         ).status_code
         == 200
     )
-    assert not Notification.objects.exists()
+    assert not Notification.objects.exclude(type="dispatch_incoming").exists()
     short = make_dispatch(users, locations, items)
     body = {"decision": "approve_partial", "note": "2 damaged", "lines": lines_for(short, [10, 5], [8, 5])}
     assert receive(users, short, body).status_code == 200
-    got = Notification.objects.get()
+    got = Notification.objects.exclude(type="dispatch_incoming").get()
     assert got.type == "dispatch_shortfall" and got.recipient_id == users["wa"].pk
     assert got.payload["shortfall"] == 2 and got.payload["reference"] == short["reference"]
 
@@ -80,7 +88,7 @@ def test_a_failing_notification_never_undoes_the_receipt(
     with mock.patch("notifications.services.notify", side_effect=RuntimeError("boom")):
         response = receive(users, d, {"decision": "reject", "reason": "no"})
     assert response.status_code == 200 and response.json()["status"] == "rejected"
-    assert not Notification.objects.exists()
+    assert not Notification.objects.exclude(type="dispatch_incoming").exists()
 
 
 def test_override_changes_notify_the_branch_admin_with_the_maximum_only(
@@ -100,7 +108,7 @@ def test_override_changes_notify_the_branch_admin_with_the_maximum_only(
     pricing.set_branch_overrides(
         None, users["sa"], item.pk, [locations["a"].pk], Decimal("85.00"), Decimal("120.00"), "Local"
     )
-    got = Notification.objects.get()
+    got = Notification.objects.exclude(type="dispatch_incoming").get()
     assert (got.recipient_id, got.type) == (users["ba"].pk, "price_override_set")
     assert got.payload == {
         "item_id": item.pk,

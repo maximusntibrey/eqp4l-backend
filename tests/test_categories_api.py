@@ -24,7 +24,6 @@ REFUSED = ("ba", "fs")
 def body(brand: Brand, **over: Any) -> dict[str, Any]:
     """An item in the plain "Laptop" category: it has only the attributes a test adds itself."""
     data: dict[str, Any] = {
-        "name": "Test item",
         "category_id": factories.category("Laptop").pk,
         "brand_id": brand.pk,
     }
@@ -434,7 +433,9 @@ def test_a_deactivated_attribute_cannot_be_set_but_its_stored_value_survives(
     assert create_item(sa, brand, {"label": "Fresh"}).status_code == 400
     kept = call(sa, "PATCH", url, {"dynamic_attributes": {"label": "Old", "cores": 6}})
     assert kept.status_code == 200 and kept.json()["dynamic_attributes"] == {"label": "Old", "cores": 6}
-    assert call(sa, "PATCH", url, {"name": "Rename only"}).json()["dynamic_attributes"] == {
+    assert call(sa, "PATCH", url, {"min_price": "1.00", "max_price": "2.00"}).json()[
+        "dynamic_attributes"
+    ] == {
         "label": "Old",
         "cores": 6,
     }
@@ -448,7 +449,10 @@ def test_inactive_category_cannot_be_chosen_for_a_new_item_but_existing_items_ke
     Category.objects.filter(pk=laptop.pk).update(is_active=False)
     refused = call(sa, "POST", ITEMS, body(brand))
     assert refused.status_code == 400 and refused.json()["errors"][0]["field"] == "category_id"
-    assert call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"name": "Still editable"}).status_code == 200
+    assert (
+        call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"min_price": "1.00", "max_price": "2.00"}).status_code
+        == 200
+    )
     other = factories.category("Accessory")
     Category.objects.filter(pk=other.pk).update(is_active=False)
     moved = call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"category_id": other.pk})

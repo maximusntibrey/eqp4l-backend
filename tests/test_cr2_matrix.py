@@ -50,6 +50,8 @@ ROW_ACTIONS: dict[str, tuple[list[str], str]] = {
     "M21": (["activity.view"], "any"),
     "M22": (["sales.record"], "any"),
     "M24": (["working_branch.select"], "any"),
+    "M25": (["customers.view"], "any"),
+    "M26": (["customers.edit"], "any"),
 }
 RULE_ONLY = {"M23"}  # self-approval is a rule, not an action
 
@@ -70,8 +72,8 @@ def holds(cell: str, mode: str) -> bool:
     return mode == "any" or cell.startswith("Y") or cell.lower().startswith("all")
 
 
-def test_the_table_has_every_row_from_m1_to_m24() -> None:
-    assert list(matrix()) == [f"M{i}" for i in range(1, 25)]
+def test_the_table_has_every_row_from_m1_to_m26() -> None:
+    assert list(matrix()) == [f"M{i}" for i in range(1, 27)]
     assert set(ROW_ACTIONS) | RULE_ONLY == set(matrix())
 
 
@@ -96,7 +98,7 @@ def test_m23_self_approval_is_a_super_admin_rule_only() -> None:
 
 def test_every_role_action_is_a_listed_action_and_none_is_unused() -> None:
     listed = set(ACTIONS)
-    assert len(ACTIONS) == len(listed) == 36
+    assert len(ACTIONS) == len(listed) == 38
     held = set().union(*ROLE_ACTIONS.values())
     assert held <= listed
     assert listed - held == set()  # every action is held by someone (SA at least)
@@ -156,7 +158,7 @@ def test_cost_actions_stay_with_super_admin_and_warehouse_admin(users: dict[str,
     assert has_action(users["sa"], "items.view_cost") and has_action(users["wa"], "items.view_cost")
 
 
-# ---- central_warehouse: Super-Admin-level over every warehouse (D10) -----------------------------
+# ---- central_warehouse: the warehouse side of WA over every warehouse (D10, OQ-52) -----------------------
 
 
 def test_central_warehouse_acts_in_every_warehouse_and_never_in_a_branch(

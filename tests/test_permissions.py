@@ -65,6 +65,8 @@ EXPECTED: dict[str, set[str]] = {
     "price_requests.decide": {SA, WA},  # M19
     "price_requests.view": {SA, WA, BA},  # M20
     "notifications.view": {SA, WA, BA, FS, CW},  # B12.10
+    "customers.view": {SA, WA, BA, FS},  # M25 (B13.18): BA and FS see their own branch's customers
+    "customers.edit": {SA, WA},  # M26
 }
 MENUS = {
     FS: ["Sell", "Find", "Stock", "Receive", "Sales"],
@@ -76,7 +78,7 @@ MENUS = {
 
 
 def test_expected_matrix_covers_every_action() -> None:
-    assert set(EXPECTED) == set(ACTIONS) and len(ACTIONS) == 36
+    assert set(EXPECTED) == set(ACTIONS) and len(ACTIONS) == 38
 
 
 def test_effective_actions_match_the_permission_table_for_every_role(users: dict[str, Any]) -> None:

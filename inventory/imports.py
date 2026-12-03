@@ -45,9 +45,11 @@ EXTRA = "_extra"
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ROWS = 5000
 MAX_QUANTITY = 1_000_000
-ITEM_COLUMNS = ["name", "category", "brand"]
+ITEM_COLUMNS = ["category", "brand"]
 REQUIRED_COLUMNS = ["opening_quantity", "unit_cost"]
-OPTIONAL_COLUMNS = ["sku", "selling_price", "reorder_level", "bin_label"]
+# `name` is accepted in old files but ignored: the item name is made from the category and its attributes
+# (B13.21).
+OPTIONAL_COLUMNS = ["name", "sku", "selling_price", "reorder_level", "bin_label"]
 # CR1 (B11.3): any other column is the internal key of a category attribute. The header may use any key that
 # exists in some category; each row is then checked against its own category (B14.10 completes the format).
 BASE_COLUMNS = ITEM_COLUMNS + REQUIRED_COLUMNS + OPTIONAL_COLUMNS
@@ -170,7 +172,6 @@ def _lookup(row: dict[str, str]) -> dict[str, Any]:
         raise ApiError(400, "validation_error", "Unknown or inactive brand.", "brand")
     attributes = _attribute_values(category, row)
     data: dict[str, Any] = {
-        "name": row["name"],
         "category_id": category.pk,
         "brand_id": brand.pk,
         "dynamic_attributes": attributes,

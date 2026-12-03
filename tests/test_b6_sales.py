@@ -88,7 +88,11 @@ def shop(users: dict[str, Any], locations: Any, items: dict[str, Item]) -> dict[
 
 
 def sell(client: APIClient, lines: list[tuple[Item, int]], method: str = "cash", **kw: Any) -> Any:
-    body = {"payment_method": method, "lines": [{"item_id": i.pk, "quantity": q} for i, q in lines]}
+    body = {
+        "payment_method": method,
+        "customer": {"name": "Ama Mensah", "phone": "0244123456"},
+        "lines": [{"item_id": i.pk, "quantity": q} for i, q in lines],
+    }
     return call(client, "POST", SALES, body, **kw)
 
 
@@ -131,15 +135,17 @@ def test_sale_deducts_stock_and_writes_sale_ledger_and_audit(
     assert AuditEvent.objects.filter(action="stock_posted", target_ref=str(moves[0].operation_id)).exists()
 
 
-def test_the_price_comes_from_the_price_list_never_from_the_client(
+def test_the_price_comes_from_the_price_list_and_the_client_can_never_leave_the_range(
     shop: dict[str, Any], items: dict[str, Item]
 ) -> None:
     body = {
         "payment_method": "cash",
+        "customer": {"name": "Ama Mensah", "phone": "0244123456"},
         "lines": [{"item_id": items["x"].pk, "quantity": 1, "unit_price": "0.01"}],
-        "total": "0.01",
+        "total": "0.01",  # a client total is never read
     }
-    response = call(shop["fs"], "POST", SALES, body)
+    assert call(shop["fs"], "POST", SALES, body).status_code == 400  # below the minimum (B13.7)
+    response = sell(shop["fs"], [(items["x"], 1)])
     assert response.status_code == 201 and response.json()["total"] == "250.50"
     ItemPrice.objects.filter(item=items["x"]).update(min_price=Decimal("300.00"), max_price=Decimal("300.00"))
     assert sell(shop["fs"], [(items["x"], 1)]).json()["total"] == "300.00"
@@ -202,6 +208,7 @@ def test_a_sale_is_always_in_the_callers_branch_not_a_chosen_other_one(
 ) -> None:
     body = {
         "payment_method": "cash",
+        "customer": {"name": "Ama Mensah", "phone": "0244123456"},
         "lines": [{"item_id": items["x"].pk, "quantity": 1}],
         "location_id": locations["b"].pk,
     }
@@ -240,6 +247,7 @@ def test_bad_input_returns_the_standard_error_and_writes_nothing(
     for line in body.get("lines", []):
         if line.get("item_id") in ids:
             line["item_id"] = ids[line["item_id"]]
+    body = {"customer": {"name": "Ama Mensah", "phone": "0244123456"}, **body}
     response = call(shop["fs"], "POST", SALES, body)
     assert response.status_code == 400, response.content
     error = response.json()

@@ -221,7 +221,6 @@ def item(client: Any, ctx: dict[str, Any], value: Any) -> Any:
         "POST",
         ITEMS,
         {
-            "name": "Thing",
             "category_id": ctx["cat"].pk,
             "brand_id": ctx["brand"].pk,
             "dynamic_attributes": {"released": value},
@@ -264,7 +263,7 @@ def test_bad_dates_are_refused_on_the_attribute_field(
 def test_a_required_date_blocks_activation_until_set(users: dict[str, Any], dated: dict[str, Any]) -> None:
     Attribute.objects.filter(internal_key="released").update(required=True)
     sa = client_as(users["sa"])
-    plain = {"name": "T", "category_id": dated["cat"].pk, "brand_id": dated["brand"].pk}
+    plain = {"category_id": dated["cat"].pk, "brand_id": dated["brand"].pk}
     made = call(sa, "POST", ITEMS, plain)
     Item.objects.filter(pk=made.json()["id"]).update(image="items/x.png")
     status_url = f"{ITEMS}{made.json()['id']}/status/"

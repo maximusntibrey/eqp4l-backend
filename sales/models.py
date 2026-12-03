@@ -32,6 +32,12 @@ class Sale(models.Model):
     payment_method = models.ForeignKey(PaymentMethod, on_delete=models.PROTECT, related_name="+")
     total = models.DecimalField(max_digits=12, decimal_places=2)
     sold_at = models.DateTimeField(default=timezone.now)
+    # B13.9 / B13.16: every new sale names its customer. Sales recorded before CR5 carry none (null): they
+    # had no
+    # customer fields to backfill from.
+    customer = models.ForeignKey(
+        "customers.Customer", null=True, blank=True, on_delete=models.PROTECT, related_name="sales"
+    )
     operation_id = models.UUIDField(unique=True, default=uuid.uuid4)
 
     class Meta:
@@ -45,7 +51,11 @@ class SaleLine(models.Model):
     sale = models.ForeignKey(Sale, on_delete=models.PROTECT, related_name="lines")
     item = models.ForeignKey("inventory.Item", on_delete=models.PROTECT, related_name="+")
     quantity = models.IntegerField()
-    unit_price = models.DecimalField(max_digits=12, decimal_places=2)
+    unit_price = models.DecimalField(max_digits=12, decimal_places=2)  # the ACTUAL price charged (B13.7)
+    # B13.8: the range in force when the line was sold, kept so a later price change never rewrites the sale.
+    max_price_snapshot = models.DecimalField(max_digits=12, decimal_places=2)  # the list price
+    min_price_snapshot = models.DecimalField(max_digits=12, decimal_places=2)  # SA only in the API
+    discount = models.DecimalField(max_digits=12, decimal_places=2)  # per unit: maximum minus actual price
     line_total = models.DecimalField(max_digits=12, decimal_places=2)
     # average_cost copied at sale time (OQ-16), 4 dp; SA and WA only, API shows 2 dp.
     unit_cost_snapshot = models.DecimalField(max_digits=14, decimal_places=4)
@@ -55,6 +65,15 @@ class SaleLine(models.Model):
             models.CheckConstraint(condition=models.Q(quantity__gt=0), name="sale_lines_qty_positive"),
             models.CheckConstraint(
                 condition=models.Q(unit_price__gte=0), name="sale_lines_price_non_negative"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(unit_price__gte=models.F("min_price_snapshot"))
+                & models.Q(unit_price__lte=models.F("max_price_snapshot")),
+                name="sale_lines_price_within_snapshot",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(discount=models.F("max_price_snapshot") - models.F("unit_price")),
+                name="sale_lines_discount_is_max_minus_actual",
             ),
             models.CheckConstraint(
                 condition=models.Q(line_total__gte=0), name="sale_lines_total_non_negative"

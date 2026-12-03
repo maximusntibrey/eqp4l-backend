@@ -1,6 +1,6 @@
 # Permission Table
 
-**Approval status: CR2 revision (section A) encoded by B12.1 on 2026-11-30 and awaiting owner approval (a gate: the owner signs section A and the `central_warehouse` column).** The previous revision (the MVP matrix, section B below) was approved by the owner on 2026-11-23. Section A wins wherever the two differ; the code in `roles/permissions.py` follows section A (`tests/test_cr2_matrix.py` parses this table and fails if a cell and the code disagree).
+**Approval status: CR2 revision (section A) encoded by B12.1 on 2026-11-30. The `central_warehouse` column and the customer rows M25 and M26 were signed by the owner on 2026-12-01 (defaults for all five questions, OQ-52); the rest of section A still awaits the owner's signature before production.** The previous revision (the MVP matrix, section B below) was approved by the owner on 2026-11-23. Section A wins wherever the two differ; the code in `roles/permissions.py` follows section A (`tests/test_cr2_matrix.py` parses this table and fails if a cell and the code disagree).
 
 Status words: **Encoded** = the cell is in `roles/permissions.py` (`ACTIONS`, `ROLE_ACTIONS`) and tested; the endpoint behind it may still be planned, with its `tasks.md` task ID. Every Y is also subject to the branch rules in section 2 and is enforced on the server with a 403 and a test for every role and action (B13.15).
 
@@ -8,7 +8,7 @@ Legend: Y = allowed. N = not allowed. SA = Super Admin, WA = Warehouse Admin, BA
 
 ## A. Final matrix (CR2)
 
-Rows are labelled M1 to M24 so they do not clash with the numbered rows of section B, which the published contract (0.9.0) still references in its `x-permission` text. When contract 0.10.0 is published (B14.2) its operations point to the M rows and section B is retired. The CW column is the default for the Super-Admin-level role over all warehouses (D10); it is not a CR2 column and awaits confirmation (see "Questions for the owner" below). The Code column is the action code in `/auth/me/` `permissions`; a scope word in a cell (all, own branch) is applied by the endpoint in its query, not by a second action.
+Rows are labelled M1 to M26 so they do not clash with the numbered rows of section B, which the published contract (0.9.0) still references in its `x-permission` text. When contract 0.10.0 is published (B14.2) its operations point to the M rows and section B is retired. The CW column is the default for the Super-Admin-level role over all warehouses (D10); it is not a CR2 column and awaits confirmation (see "Questions for the owner" below). The Code column is the action code in `/auth/me/` `permissions`; a scope word in a cell (all, own branch) is applied by the endpoint in its query, not by a second action.
 
 | # | Action | SA | WA | BA | FS | CW | Code | Status |
 |---|---|---|---|---|---|---|---|---|
@@ -36,6 +36,8 @@ Rows are labelled M1 to M24 so they do not clash with the numbered rows of secti
 | M22 | View customer information of a sale | all branches | N | own branch's sales | own branch's sales | N | `sales.record` (the roles that can view a sale) | Derived from CR5a, not a separate CR2 row. B13.9 |
 | M23 | Approve own request | Y (flagged in audit) | N | N | N | N | rule, not an action | Built for shortfall resolution (flagged); other flows reuse the rule |
 | M24 | Select a branch after login | optional context only | N | N | Y | N | `working_branch.select` | Encoded |
+| M25 | View customers and their sales history | all | all | customers with a sale at the own branch | customers with a sale at the own working branch | N | `customers.view` | Encoded (B13.18). Endpoints B14.18, B14.19. Out-of-scope customer is 404 |
+| M26 | Edit a customer's name and email | Y | Y | N | N | N | `customers.edit` | Encoded (B13.18). The phone number is the identity and is never edited. Owner default 2026-12-01 |
 
 Notification rule (B12.10): every role reads and marks read its own notifications (`notifications.view`); a notification never grants a permission.
 
@@ -56,7 +58,7 @@ Other CR2 rules:
 | FS could read `/dispatches/` | FS no longer holds `dispatches.view` (M6); the waiting list `dispatches.waiting` is kept |
 | BA had no branch-to-branch action | `transfers.branch_to_branch` (SA, BA) |
 | No actions for adjustments, e-receipts, reports, price requests, range view, warehouse page, notifications | Added (see Code column). Endpoints stay on their own tasks |
-| `central_warehouse` was read-only | Super-Admin-level over every warehouse: it acts in any warehouse (`can_act_in`), holds intake, assignment, adjustment, warehouse page and stock reports; no selling, no user management, no cost, no catalogue or price rights, no audit, no dashboard |
+| `central_warehouse` was read-only | The warehouse side of WA over every warehouse (not Super-Admin-level, OQ-52): it acts in any warehouse (`can_act_in`), holds intake, assignment, adjustment, warehouse page and stock reports; no selling, no user management, no cost, no catalogue or price rights, no audit, no dashboard |
 | Super Admin held every action | SA holds every action except `price_requests.submit` (M18 is Branch Admin only) |
 
 Still open from the old differences (not B12.1): the multi-branch assignment, branch-to-branch endpoint, warehouse page, adjustments, receipts, reports and price requests exist as actions only; scope by acting user for the audit log (B14.1); the 403 sweep of every endpoint is B13.2 and B13.15.
@@ -67,7 +69,7 @@ Still open from the old differences (not B12.1): the multi-branch assignment, br
 2. Should `central_warehouse` see the audit log (warehouse users' events across all warehouses) and the dashboard? Default no.
 3. Should `central_warehouse` manage items and categories (`items.manage`) and import CSV (`items.import`)? Default no.
 4. Should `central_warehouse` resolve shortfalls at its warehouses (`shortfalls.resolve`)? Default no.
-5. M22: there is no separate "view sale" action; customer data follows `sales.record` (SA, BA, FS), so WA and CW never see it. Confirm.
+5. M22: the customer shown on a sale follows `sales.record` (SA, BA, FS). Since 2026-12-01 WA also views customers through `customers.view` (M25); CW never. ANSWERED (owner defaults).
 
 ---
 
@@ -243,6 +245,26 @@ The role code is `central_warehouse`. **Superseded by section A (B12.1, owner de
 CW has no dashboard (row 40), no activity log (row 41), no user list (row 9) and no per-person write rights beyond what Super Admin grants through "Manage prices" (row 16). OQ-41 is answered by the owner decision of 2026-11-30: CW writes across every warehouse (section A).
 
 Changed rows for WA (0.8.0): row 21 is the own warehouse plus branch quantities, row 27 own warehouse receipts, row 29 dispatches sent from the own warehouse.
+
+### 4.12 The real menu and Home links per role (X13.1, verified 2026-12-01)
+
+Read from `GET /auth/me/` for each role by `tests/test_x13_menus.py` (the test pins this table; change both together). `menu` is at most 5 entries; `home_links` are Home tiles.
+
+| Role | Menu (nav, in order) | Home links |
+|---|---|---|
+| Super Admin | Home, Items, Warehouse, Branches, Users | Activity, Shortfalls, Sell, Find, Receive, Sales, Categories |
+| Warehouse Admin | Home, Items, Receive stock, Dispatch, Find | Activity, Shortfalls, Categories |
+| Branch Admin | Home, Sell, Find, Stock, Receive | Activity, Shortfalls, Sales |
+| Front Staff | Sell, Find, Stock, Receive, Sales | none |
+| central_warehouse | Stock, Receipts, Dispatch, Find | none |
+
+Gaps against the CR9 navigation (each is an open question in `tasks.md`, not built here):
+
+1. No role has a **Customers** entry (`customers.view` is held by SA, WA, BA, FS since B13.18; the screens are B14.18, F14.12 to F14.14). The menus of SA, WA, BA and FS are full (5), so it must be a Home tile or replace an entry.
+2. No **Warehouse page** entry for WA, BA or CW (`warehouse.view`, M6; endpoint B13.14, screen F14.7). SA's Warehouse entry exists.
+3. Front Staff see **Receive** but hold only `dispatches.waiting` (M11 removed approval): the screen can only list.
+4. WA and CW have no **Stock adjustment**, **Assign to branches** or **Transfer** entry yet (B13.10 to B13.12 are endpoints only; F14.8, F14.11, F14.4).
+5. BA has no **Assign to another branch** entry (`transfers.branch_to_branch`, F14.4).
 
 ## 5. Self-approval rules
 

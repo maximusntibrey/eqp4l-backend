@@ -273,6 +273,21 @@ def create_attribute(request: HttpRequest, actor: User, category_id: int, data: 
     return attribute
 
 
+def _options_in_use(attribute: Attribute, removed: list[str]) -> dict[str, int]:
+    """How many items hold each removed option of a select or multiselect attribute (B13.5)."""
+    from inventory.models import Item  # local: items import this module
+
+    counts: dict[str, int] = {}
+    for option in removed:
+        value: Any = [option] if attribute.data_type == AttributeDataType.MULTISELECT else option
+        found = Item.objects.filter(
+            category_id=attribute.category_id, dynamic_attributes__contains={attribute.internal_key: value}
+        ).count()
+        if found:
+            counts[option] = found
+    return counts
+
+
 def update_attribute(
     request: HttpRequest, actor: User, category_id: int, attribute_id: int, data: dict[str, Any]
 ) -> Attribute:
@@ -297,7 +312,20 @@ def update_attribute(
         if "name" in data:
             attribute.name = _name(data)
         if "options" in data:
-            attribute.options = _clean_options(attribute.data_type, data["options"])
+            new_options = _clean_options(attribute.data_type, data["options"])
+            gone = [o for o in attribute.options if o not in new_options]
+            in_use = _options_in_use(attribute, gone) if gone else {}
+            if in_use:  # B13.5: an option items still hold cannot be removed; adding options is always fine
+                detail = ", ".join(f"{option} ({count})" for option, count in in_use.items())
+                total = sum(in_use.values())
+                raise ApiError(
+                    409,
+                    "conflict",
+                    f"{total} item{'s' if total != 1 else ''} still use options you removed: {detail}. "
+                    "Change those items first.",
+                    "options",
+                )
+            attribute.options = new_options
         for flag in ("required", "is_active", "is_searchable", "show_in_list"):
             if flag in data:
                 setattr(attribute, flag, data[flag])
@@ -439,43 +467,30 @@ def missing_required(category: Category, values: dict[str, Any]) -> dict[str, li
     }
 
 
-# ---- field definitions (drives the item form; B11.3) ----------------------------------------------------
+# ---- item names (B13.21) ----------------------------------------------------------------------------
 
-# The item's own columns, offered before the category's attributes. They are not category-specific.
-_COMMON_FIELDS = [
-    ("name", "Name", "text", True, "Identity"),
-    ("brand_id", "Brand", "integer", True, "Identity"),
-    ("description", "Description", "text", False, "Details"),
-    ("show_on_website", "Show on website", "boolean", False, "Details"),
-    ("search_keywords", "Search keywords", "text", False, "Details"),
-]
-_FORM_TYPE: dict[str, str] = {
-    AttributeDataType.TEXT: "text",
-    AttributeDataType.NUMBER: "integer",
-    AttributeDataType.DECIMAL: "decimal",
-    AttributeDataType.BOOLEAN: "boolean",
-    AttributeDataType.SELECT: "choice",
-    AttributeDataType.MULTISELECT: "choice",
-    AttributeDataType.DATE: "text",  # the legacy field-definition enum has no date; a date is sent as text
-}
+ITEM_NAME_MAX = 200
 
 
-def field_definitions(category: Category) -> list[dict[str, Any]]:
-    """Common item fields plus the category's active attributes, in display order. Nothing is hard-coded."""
-    common = [
-        {"key": k, "label": label, "type": kind, "required": required, "group": group, "in_key_specs": False}
-        for k, label, kind, required, group in _COMMON_FIELDS
-    ]
-    from_attributes = [
-        {
-            "key": a.internal_key,
-            "label": a.name,
-            "type": _FORM_TYPE[a.data_type],
-            "required": a.required,
-            "choices": list(a.options),
-            "group": None,
-            "in_key_specs": False,
-        }
-        for a in category.attributes.filter(is_active=True)
-    ]
-    return common + from_attributes
+def _shown(attribute: Attribute, value: Any) -> str:
+    """One attribute value as it reads in an item name, or an empty text when it adds nothing."""
+    if value in (None, "", [], False):
+        return ""
+    if value is True:
+        return attribute.name
+    text = ", ".join(str(v) for v in value) if isinstance(value, list) else str(value)
+    return f"{text} {attribute.unit}".strip() if attribute.unit else text
+
+
+def derive_item_name(category: Category, values: dict[str, Any], sku: str) -> str:
+    """The display name of an item (B13.21): the category plus its main attribute values, else the SKU.
+
+    Main attributes are the active ones flagged `show_in_list`; a category that flags none uses its required
+    attributes. They read in the category's display order. Recomputed whenever the item is saved.
+    """
+    active = [a for a in category.attributes.all() if a.is_active]
+    main = [a for a in active if a.show_in_list] or [a for a in active if a.required]
+    parts = [text for a in main if (text := _shown(a, values.get(a.internal_key)))]
+    if not parts:
+        return sku[:ITEM_NAME_MAX]
+    return " ".join([category.name, *parts])[:ITEM_NAME_MAX].strip()

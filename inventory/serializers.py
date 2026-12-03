@@ -3,6 +3,7 @@
 Cost lives only in the `*WithCost` classes, which only the SA/WA-only endpoints use.
 """
 
+from decimal import Decimal
 from typing import Any
 
 from django.core.exceptions import ObjectDoesNotExist
@@ -89,24 +90,15 @@ class BrandWriteSerializer(serializers.Serializer[object]):
     is_active = serializers.BooleanField(required=False)
 
 
-class FieldDefinitionSerializer(serializers.Serializer[Any]):
-    key = serializers.CharField()
-    label = serializers.CharField()  # type: ignore[assignment]
-    type = serializers.ChoiceField(choices=["text", "integer", "decimal", "boolean", "choice"])
-    required = serializers.BooleanField()  # type: ignore[assignment]
-    choices = serializers.ListField(child=serializers.CharField(), required=False)
-    group = serializers.CharField(allow_null=True)
-    in_key_specs = serializers.BooleanField()
-
-
 class ItemSerializer(serializers.ModelSerializer[Item]):
     category_id = serializers.IntegerField(read_only=True)
     brand_id = serializers.IntegerField(read_only=True)
     brand_name = serializers.CharField(source="brand.name", read_only=True)
     image_url = serializers.SerializerMethodField()
     max_price = serializers.SerializerMethodField()  # the list price (B12.8)
+    min_price = serializers.SerializerMethodField()  # role-aware (B13.6): see `SHOW_MIN`; None until entered
+    needs_minimum = serializers.SerializerMethodField()  # B13.17: priced but no minimum, so it cannot be sold
     selling_price = serializers.SerializerMethodField()  # read-only alias of max_price during the transition
-    key_specs = serializers.SerializerMethodField()  # retired (B11.3); {} until B13.4 removes it
 
     class Meta:
         model = Item
@@ -120,52 +112,67 @@ class ItemSerializer(serializers.ModelSerializer[Item]):
             "description",
             "unit_of_measure",
             "status",
-            "key_specs",
             "dynamic_attributes",
             "image_url",
             "show_on_website",
             "search_keywords",
+            "min_price",
             "max_price",
+            "needs_minimum",
             "selling_price",
             "created_at",
             "updated_at",
         ]
 
-    @extend_schema_field(OpenApiTypes.OBJECT)
-    def get_key_specs(self, obj: Item) -> dict[str, Any]:
-        return {}
+    # B13.6 / M4: the minimum is shown only where the caller may see it: SA and WA the base range, BA and
+    # FS the
+    # effective range of their own working branch (the view puts `show_min` in the context). Never otherwise.
+    SHOW_MIN = False
+
+    def to_representation(self, instance: Item) -> Any:
+        data = super().to_representation(instance)
+        if not (self.SHOW_MIN or self.context.get("show_min")):
+            data.pop("min_price", None)
+        return data
+
+    def _range(self, obj: Item) -> tuple[Decimal | None, Decimal] | None:
+        found = self.context.get("effective", {}).get(obj.pk)
+        if found is not None:
+            return found.min_price, found.max_price
+        try:
+            return obj.price.min_price, obj.price.max_price
+        except ObjectDoesNotExist:
+            return None
 
     def get_image_url(self, obj: Item) -> str | None:
         return default_storage.url(obj.image) if obj.image else None
 
     def get_max_price(self, obj: Item) -> str | None:
         # BA and FS read the effective range of their working branch (B12.9): the view puts it in the context
-        found = self.context.get("effective", {}).get(obj.pk)
-        if found is not None:
-            return money(found.max_price)
-        try:
-            return money(obj.price.max_price)
-        except ObjectDoesNotExist:
-            return None
+        found = self._range(obj)
+        return None if found is None else money(found[1])
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_min_price(self, obj: Item) -> str | None:
+        found = self._range(obj)
+        return None if found is None else money(found[0])
+
+    def get_needs_minimum(self, obj: Item) -> bool:
+        found = self._range(obj)
+        return found is not None and found[0] is None
 
     def get_selling_price(self, obj: Item) -> str | None:
         return self.get_max_price(obj)
 
 
 class ItemWithCostSerializer(ItemSerializer):
-    """The SA and WA variant: cost and the base range's minimum (until B13.6 makes ranges role-aware)."""
+    """The SA and WA variant: cost and the base range's minimum (only these two roles reach it)."""
 
+    SHOW_MIN = True
     average_cost = serializers.SerializerMethodField()
-    min_price = serializers.SerializerMethodField()
 
     class Meta(ItemSerializer.Meta):
-        fields = [*ItemSerializer.Meta.fields, "min_price", "average_cost"]
-
-    def get_min_price(self, obj: Item) -> str | None:
-        try:
-            return money(obj.price.min_price)
-        except ObjectDoesNotExist:
-            return None
+        fields = [*ItemSerializer.Meta.fields, "average_cost"]
 
     def get_average_cost(self, obj: Item) -> str | None:
         try:
@@ -187,27 +194,36 @@ class ItemWithCostAndWarningsSerializer(ItemWithCostSerializer):
         fields = [*ItemWithCostSerializer.Meta.fields, "warnings"]
 
 
+RETIRED_ITEM_WRITE_FIELDS = {
+    "name": "The name is made from the category and its main attributes; do not send it.",
+    "description": "description is no longer part of the item form.",
+    "show_on_website": "show_on_website is no longer part of the item form.",
+    "search_keywords": "search_keywords is no longer part of the item form.",
+    "key_specs": "key_specs is retired: send dynamic_attributes.",
+    "selling_price": "selling_price is read-only now: send min_price and max_price.",
+}
+
+
 class ItemWriteSerializer(serializers.Serializer[object]):
-    """Create needs the required fields (checked by the service); PATCH sends any subset."""
+    """The item form (B13.20, B13.21): a category, its attribute values and the price range, nothing else.
+
+    Create needs the category (checked by the service); PATCH sends any subset. The name is derived by the
+    server. `brand_id` stays optional until the brand is removed (B14.3): without it the item gets the brand
+    "Unbranded". A retired field is refused with a message naming it, never silently dropped.
+    """
 
     sku = serializers.CharField(max_length=40, required=False)
-    name = serializers.CharField(max_length=200, required=False)
     category_id = serializers.IntegerField(min_value=1, required=False)
     brand_id = serializers.IntegerField(min_value=1, required=False)
-    description = serializers.CharField(allow_blank=True, required=False)
-    key_specs = serializers.DictField(required=False)
     dynamic_attributes = serializers.DictField(required=False)
-    show_on_website = serializers.BooleanField(required=False)
-    search_keywords = serializers.CharField(allow_blank=True, required=False)
     # Base price range (B12.8): checked as a pair by inventory.pricing (0 < min <= max). SA and WA only.
     min_price = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
     max_price = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        if "selling_price" in self.initial_data:
-            raise serializers.ValidationError(
-                {"selling_price": "selling_price is read-only now: send min_price and max_price."}
-            )
+        retired = {k: v for k, v in RETIRED_ITEM_WRITE_FIELDS.items() if k in self.initial_data}
+        if retired:
+            raise serializers.ValidationError(retired)
         return attrs
 
 

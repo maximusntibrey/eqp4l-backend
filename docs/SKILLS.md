@@ -293,6 +293,7 @@ One register per repository. Record every tool, package and skill installed. Not
 | Date | Repo | Name | Version | Purpose | Vetted by | Notes |
 |---|---|---|---|---|---|---|
 | 2026-11-30 | backend | (none) | - | Sprint 3 Day 12 steps B11.3, B12.2 to B12.7, X12.1 | backend-dev | No package or tool installed. B12.4 uses `django.contrib.postgres.indexes.GinIndex` (part of the pinned Django, no extension needed for `jsonb_path_ops`); X12.1 uses the standard library `hashlib`. |
+| 2026-12-01 | backend | (none) | - | Sprint 3 Day 13 steps B12.1, B13.1 to B13.12, B13.16 to B13.21, B13.3 to B13.5, B14.21, X13.1 | backend-dev | No package or tool installed. B13.3 uses the throttling classes that ship with djangorestframework and the default Django cache; no Redis or other dependency. |
 | - | backend | pip-tools | 7.7.0 | pinned requirements (compile with hashes) (T.5) | backend-dev | PyPI; pinned with hashes in requirements*.txt; maintained, permissive licence; pip-audit clean on install date |
 | - | backend | Django | 5.2.19 | web framework, 5.2 LTS, custom user model later (T.6) | backend-dev | PyPI; pinned with hashes in requirements*.txt; maintained, permissive licence; pip-audit clean on install date |
 | - | backend | djangorestframework | 3.18.3 | REST API (T.6) | backend-dev | PyPI; pinned with hashes in requirements*.txt; maintained, permissive licence; pip-audit clean on install date |

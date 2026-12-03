@@ -1,7 +1,10 @@
 """Price ranges: the base range, branch overrides and THE effective-price function (B12.8, B12.9; CR6, CR8).
 
 Rules (tasks.md D6 to D8, 3-Backend-Requirements section 4):
-- Every price is a range: 0 < min <= max, GHS, 2 decimals. The maximum is the list price.
+- Every price is a range: 0 < min <= max, GHS, 2 decimals. The maximum is the list price. An existing price
+  migrated from the single-price era has a maximum and NO minimum (B13.17): it cannot be sold until a
+  minimum is
+  entered, and every new write needs both ends.
 - A base range per item applies to every branch. A branch override (one per item per branch, a reason
   required) replaces it for that branch only. Effective range = the override if there is one, else the base.
 - Removing an override reverts the branch to the base; a base change reaches every branch with no override.
@@ -35,7 +38,7 @@ REASON_MAX = 200
 
 @dataclass(frozen=True)
 class PriceRange:
-    min_price: Decimal
+    min_price: Decimal | None  # None until SA or WA enter it (B13.17): the item cannot be sold meanwhile
     max_price: Decimal  # the list price
     source: Literal["branch", "base"]
 
@@ -176,6 +179,9 @@ def set_branch_overrides(
             base = ItemPrice.objects.filter(item=item).first()
             if base is None:
                 message = "The item has no base range: send the minimum and maximum."
+                raise ApiError(400, "validation_error", message, "min_price")
+            if base.min_price is None:
+                message = "The item has no minimum yet: send the minimum and maximum."
                 raise ApiError(400, "validation_error", message, "min_price")
             low, high = validate_range(base.min_price, base.max_price)
         else:

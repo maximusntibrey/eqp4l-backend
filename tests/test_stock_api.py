@@ -186,6 +186,9 @@ def test_sale_line_cost_snapshot_is_4_dp_in_the_db_and_2_dp_in_the_api_form(
         item=world["laptop"],
         quantity=1,
         unit_price=Decimal("3500.00"),
+        max_price_snapshot=Decimal("3500.00"),
+        min_price_snapshot=Decimal("3500.00"),
+        discount=Decimal("0.00"),
         line_total=Decimal("3500.00"),
         unit_cost_snapshot=Decimal("2800.1250"),
     )

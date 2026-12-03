@@ -36,7 +36,7 @@ def item(locations: dict[str, Any]) -> Item:
     return row
 
 
-def rng(item_id: int, location: Any) -> tuple[Decimal, Decimal, str] | None:
+def rng(item_id: int, location: Any) -> tuple[Decimal | None, Decimal, str] | None:
     found = pricing.effective_range(item_id, location.pk if location else None)
     return None if found is None else (found.min_price, found.max_price, found.source)
 

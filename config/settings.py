@@ -47,6 +47,7 @@ INSTALLED_APPS = [
     "sales",
     "audit",
     "notifications",
+    "customers",
 ]
 
 AUTH_USER_MODEL = "accounts.User"
@@ -162,7 +163,21 @@ CORS_ALLOW_HEADERS = (*default_headers, "idempotency-key")
 CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
 
+# B13.3: proxies in front of the app (Railway: 1) so the client address is right for lockout, throttles and
+# audit,
+# and the rate limits ("count/period"). A limit of 0 or an empty value is not allowed: change the number
+# instead.
+NUM_PROXIES = env.int("NUM_PROXIES", default=0)
+THROTTLE_RATES = {
+    "auth": env("THROTTLE_AUTH", default="20/min"),
+    "writes": env("THROTTLE_WRITES", default="240/min"),
+    "public": env("THROTTLE_PUBLIC", default="60/min"),
+}
+
 REST_FRAMEWORK = {
+    "NUM_PROXIES": NUM_PROXIES,
+    "DEFAULT_THROTTLE_CLASSES": ["config.throttling.WriteRateThrottle"],
+    "DEFAULT_THROTTLE_RATES": THROTTLE_RATES,
     # Deny by default; views opt in. Until a one-time password is changed only /auth/* is open.
     "DEFAULT_AUTHENTICATION_CLASSES": ["accounts.authentication.SessionAuth"],
     "DEFAULT_PERMISSION_CLASSES": [

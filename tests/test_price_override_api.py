@@ -203,7 +203,7 @@ def test_removal_is_audited_with_its_reason(
 # ---- role-aware readers: BA and FS see their working branch effective price ----------------------------
 
 
-def test_ba_reads_the_effective_price_of_its_branch_and_never_a_minimum(
+def test_ba_reads_the_effective_range_of_its_branch_and_no_cost(
     item: Item, users: dict[str, Any], locations: dict[str, Any]
 ) -> None:
     call(client_as(users["sa"]), "PUT", url(item), payload(locations))  # branch A: 85 to 120
@@ -212,7 +212,7 @@ def test_ba_reads_the_effective_price_of_its_branch_and_never_a_minimum(
         got = call(ba, "GET", path).json()
         row = got["results"][0] if "results" in got else got
         assert row["max_price"] == "120.00" and row["selling_price"] == "120.00", path
-        assert "min_price" not in row and "average_cost" not in row
+        assert row["min_price"] == "85.00" and "average_cost" not in row  # M4: own branch's range, no cost
 
 
 def test_fs_in_a_branch_without_override_sees_the_base_and_one_with_sees_the_override(

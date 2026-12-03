@@ -71,7 +71,11 @@ def test_mvp_happy_path_receipt_dispatch_branch_receive_sale_and_find(
         branch_admin,
         "POST",
         SALES,
-        {"payment_method": "cash", "lines": [{"item_id": item.pk, "quantity": 1}]},
+        {
+            "payment_method": "cash",
+            "customer": {"name": "Ama Mensah", "phone": "0244123456"},
+            "lines": [{"item_id": item.pk, "quantity": 1}],
+        },
     )
     assert sale.status_code == 201
     assert sale.json()["total"] == "1250.00"

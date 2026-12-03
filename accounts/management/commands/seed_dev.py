@@ -155,8 +155,9 @@ class Command(BaseCommand):
                 },
             )
             if created:
+                price = Decimal(row["price"])  # a real range, so the dev items can be sold (B13.17)
                 ItemPrice.objects.create(
-                    item=item, min_price=Decimal(row["price"]), max_price=Decimal(row["price"])
+                    item=item, min_price=(price * Decimal("0.90")).quantize(Decimal("0.01")), max_price=price
                 )
                 ItemCost.objects.create(item=item, average_cost=Decimal(row["cost"]))
             items[row["sku"]] = item

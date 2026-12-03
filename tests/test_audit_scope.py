@@ -61,6 +61,12 @@ def world(users: dict[str, Any], locations: dict[str, Any], make_user: Callable[
     return u
 
 
+def actions_list(user: Any) -> list[dict[str, Any]]:
+    response = call(client_as(user), "GET", LOG, {"page_size": 100})
+    assert response.status_code == 200, response.content
+    return list(response.json()["results"])
+
+
 def actions(response: Any) -> set[str]:
     assert response.status_code == 200, response.content
     return {r["action"] for r in response.json()["results"]}
@@ -100,16 +106,59 @@ def test_warehouse_admin_does_not_see_super_admin_branch_or_system_events(world:
     assert not seen & {"sa_at_a", "sa_item", "ba_sale", "fs_sale_a", "system_event", "wa_other_item"}
 
 
-def test_branch_admin_sees_events_by_users_of_the_own_branch(world: dict[str, Any]) -> None:
-    assert own(mine(world, "ba")) == {"ba_sale", "ba2_sale", "fs_sale_a"}
-    assert own(mine(world, "ba_b")) == {"ba_b_sale", "fs_sale_b"}
+def test_branch_admin_sees_events_by_users_of_the_own_branch_and_super_admin_actions_at_it(
+    world: dict[str, Any],
+) -> None:
+    """B14.21 (owner OQ-53): an SA action at the branch is visible to that branch's Branch Admin."""
+    assert own(mine(world, "ba")) == {"ba_sale", "ba2_sale", "fs_sale_a", "sa_at_a"}
+    assert own(mine(world, "ba_b")) == {"ba_b_sale", "fs_sale_b"}  # the SA never acted at B
 
 
-def test_branch_admin_never_sees_super_admin_warehouse_or_system_events_at_the_branch(
+def test_branch_admin_never_sees_super_admin_internal_warehouse_or_system_events(
     world: dict[str, Any],
 ) -> None:
     seen = own(mine(world, "ba"))
-    assert not seen & {"sa_at_a", "system_event", "wa_item", "wa_receipt", "ba_b_sale", "fs_sale_b"}
+    assert not seen & {"sa_item", "system_event", "wa_item", "wa_receipt", "ba_b_sale", "fs_sale_b"}
+
+
+def test_super_admin_internal_events_stay_hidden_from_the_branch_admin(
+    world: dict[str, Any], locations: dict[str, Any], make_user: Any
+) -> None:
+    """Choosing a working branch, logging in, and the administration of Super Admins are SA-internal."""
+    sa = world["sa"]
+    record_event("working_branch_switched", actor=sa, location=locations["a"], target_type="location")
+    record_event(
+        "login_success", actor=sa, location=locations["a"], target_type="user", target_ref=sa.login_id
+    )
+    other_sa = make_user("super_admin")
+    record_event("user_updated", actor=sa, target_type="user", target_ref=other_sa.login_id)  # another SA
+    record_event(
+        "user_updated", actor=sa, target_type="user", target_ref=world["ba"].login_id
+    )  # the branch's user
+    record_event(
+        "user_updated", actor=sa, target_type="user", target_ref=world["wa"].login_id
+    )  # a warehouse user
+    by_sa = [e for e in actions_list(world["ba"]) if e["user_login_id"] == sa.login_id]
+    seen = {
+        (e["action"], e["target_ref"])
+        for e in by_sa
+        if e["action"] in {"working_branch_switched", "login_success", "user_updated"}
+    }
+    assert seen == {("user_updated", world["ba"].login_id)}  # only the change to the branch's own user
+
+
+def test_super_admin_actions_at_another_branch_or_in_a_warehouse_are_not_shown_to_this_branch(
+    world: dict[str, Any], locations: dict[str, Any]
+) -> None:
+    record_event("sa_stock_at_b", actor=world["sa"], location=locations["b"])
+    record_event("sa_stock_at_wh", actor=world["sa"], location=locations["wh"])
+    assert not {"sa_stock_at_b", "sa_stock_at_wh"} & {e["action"] for e in actions_list(world["ba"])}
+    assert "sa_stock_at_b" in {e["action"] for e in actions_list(world["ba_b"])}
+    assert "sa_stock_at_wh" not in {e["action"] for e in actions_list(world["wa"])}  # WA scope is unchanged
+
+
+def test_front_staff_still_see_nothing_of_it(world: dict[str, Any]) -> None:
+    assert call(client_as(world["fs"]), "GET", LOG).status_code == 403
 
 
 def test_a_front_staff_member_is_counted_at_the_branch_where_they_worked(world: dict[str, Any]) -> None:
@@ -136,15 +185,16 @@ def test_front_staff_and_central_warehouse_are_refused_on_every_audit_surface(
 def test_the_scope_holds_for_every_filter_and_for_the_export(world: dict[str, Any]) -> None:
     ba = client_as(world["ba"])
     sa_id = world["sa"].pk
-    assert call(ba, "GET", LOG, {"user_id": sa_id}).json()["results"] == []  # cannot ask for SA's events
+    only_here = {e["action"] for e in call(ba, "GET", LOG, {"user_id": sa_id}).json()["results"]}
+    assert only_here <= {"sa_at_a"}  # asking for the SA's events yields only those that touch this branch
     assert actions(call(ba, "GET", LOG, {"action": "wa_item"})) == set()
     assert actions(call(ba, "GET", LOG, {"search": "wa_"})) == set()  # search cannot widen it either
     assert own(actions(call(ba, "GET", LOG, {"search": "sale"}))) == {"ba_sale", "ba2_sale", "fs_sale_a"}
-    assert actions(call(ba, "GET", LOG, {"role": "super_admin"})) == set()
+    assert own(actions(call(ba, "GET", LOG, {"role": "super_admin"}))) == {"sa_at_a"}
     assert call(ba, "GET", LOG, {"branch_id": world["b"].pk}).status_code == 403  # another branch: refused
     assert call(client_as(world["wa"]), "GET", LOG, {"branch_id": world["a"].pk}).status_code == 403
     rows = list(csv.DictReader(io.StringIO(call(ba, "GET", EXPORT).content.decode())))
-    assert own({r["action"] for r in rows}) == {"ba_sale", "ba2_sale", "fs_sale_a"}
+    assert own({r["action"] for r in rows}) == {"ba_sale", "ba2_sale", "fs_sale_a", "sa_at_a"}
     wa_rows = list(csv.DictReader(io.StringIO(call(client_as(world["wa"]), "GET", EXPORT).content.decode())))
     assert own({r["action"] for r in wa_rows}) == {"wa_item", "wa_receipt", "wa2_item", "cw_at_wh"}
 
@@ -152,7 +202,7 @@ def test_the_scope_holds_for_every_filter_and_for_the_export(world: dict[str, An
 def test_the_dashboard_recent_activity_follows_the_same_scope(world: dict[str, Any]) -> None:
     ba = call(client_as(world["ba"]), "GET", "/api/v1/dashboard/").json()
     seen = own({e["action"] for e in ba["recent_activity"]})
-    assert seen and seen <= {"ba_sale", "ba2_sale", "fs_sale_a"}
+    assert seen and seen <= {"ba_sale", "ba2_sale", "fs_sale_a", "sa_at_a"}
     wa = call(client_as(world["wa"]), "GET", "/api/v1/dashboard/").json()
     seen_wa = own({e["action"] for e in wa["recent_activity"]})
     assert seen_wa and seen_wa <= {"wa_item", "wa_receipt", "wa2_item", "cw_at_wh"}
@@ -206,9 +256,8 @@ def test_events_without_a_stored_scope_fall_back_to_the_actors_current_place(wor
         actor=world["fs"], actor_login_id=world["fs"].login_id, action="legacy_fs", location=world["a"]
     )
     AuditEvent.objects.create(actor=world["sa"], actor_login_id="sa", action="legacy_sa", location=world["a"])
-    assert {"legacy_ba", "legacy_fs"} <= mine(world, "ba") and not {"legacy_wa", "legacy_sa"} & mine(
-        world, "ba"
-    )
+    assert {"legacy_ba", "legacy_fs", "legacy_sa"} <= mine(world, "ba")  # legacy_sa: an SA action at branch A
+    assert "legacy_wa" not in mine(world, "ba")
     assert "legacy_wa" in mine(world, "wa") and not {"legacy_ba", "legacy_fs", "legacy_sa"} & mine(
         world, "wa"
     )

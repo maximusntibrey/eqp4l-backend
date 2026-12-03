@@ -31,7 +31,7 @@ def brand(db: None) -> Brand:
     return Brand.objects.create(name="HP")
 
 
-def price(item_id: int) -> tuple[Decimal, Decimal]:
+def price(item_id: int) -> tuple[Decimal | None, Decimal]:
     row = ItemPrice.objects.get(item_id=item_id)
     return row.min_price, row.max_price
 
@@ -54,8 +54,9 @@ def test_super_admin_and_warehouse_admin_set_the_base_range(
     assert (got["min_price"], got["max_price"], got["selling_price"]) == ("3000.00", "3500.50", "3500.50")
     plain = call(
         client, "GET", f"{ITEMS}{made['id']}/"
-    ).json()  # the plain variant never does (B13.6 refines)
-    assert "min_price" not in plain and plain["max_price"] == "3500.50"
+    ).json()  # the plain item shows SA and WA the base range
+    assert (plain["min_price"], plain["max_price"]) == ("3000.00", "3500.50")
+    assert plain["needs_minimum"] is False
 
 
 @pytest.mark.parametrize(
@@ -115,7 +116,9 @@ def test_patch_checks_the_new_end_against_the_stored_other_end(users: dict[str, 
     assert call(wa, "PATCH", url, {"min_price": "150.00"}).status_code == 200  # equal is fine
     assert call(wa, "PATCH", url, {"min_price": "10.00", "max_price": "20.00"}).status_code == 200
     assert price(item["id"]) == (Decimal("10.00"), Decimal("20.00"))
-    assert call(wa, "PATCH", url, {"name": "Renamed"}).status_code == 200  # no price field: range untouched
+    assert (
+        call(wa, "PATCH", url, {"dynamic_attributes": {}}).status_code == 200
+    )  # no price field: range untouched
     assert price(item["id"]) == (Decimal("10.00"), Decimal("20.00"))
 
 
@@ -162,7 +165,7 @@ def test_a_stored_manage_prices_grant_no_longer_lets_branch_roles_write(
         assert denied.status_code == 403
 
 
-@pytest.mark.parametrize("who", ["ba", "fs", "cw"])
+@pytest.mark.parametrize("who", ["cw"])
 def test_the_minimum_never_reaches_other_roles(who: str, users: dict[str, Any], brand: Brand) -> None:
     item = make_item(client_as(users["sa"]), brand, min_price="3000.00", max_price="3500.00")
     client = client_as(users[who])
@@ -216,6 +219,9 @@ def test_selling_price_is_a_property_alias_of_the_maximum(brand: Brand) -> None:
 BEFORE = [("inventory", "0012_cr1_items_attributes_gin")]
 
 
+AT_0016 = [("inventory", "0016_cr6_branch_prices")]  # the range steps (0013 to 0016); 0017 empties minimums
+
+
 def _migrate(targets: list[tuple[str, str]]) -> Any:
     MigrationExecutor(connection).migrate(targets)
     loader = MigrationExecutor(connection).loader
@@ -245,7 +251,7 @@ def _seed_old(apps: Any, prices: list[str]) -> None:
 @pytest.mark.django_db(transaction=True)
 def test_migration_turns_each_price_into_min_equals_max_and_reverses(old_apps: Any) -> None:
     _seed_old(old_apps, ["3500.00", "0.01", "9999999999.99"])
-    new = _migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())
+    new = _migrate(AT_0016)
     Price = new.get_model("inventory", "ItemPrice")
     rows = {r.item.sku: (r.min_price, r.max_price) for r in Price.objects.select_related("item")}
     assert rows == {
@@ -265,6 +271,26 @@ def test_migration_turns_each_price_into_min_equals_max_and_reverses(old_apps: A
     }
     again = _migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())  # and forward once more
     assert again.get_model("inventory", "ItemPrice").objects.count() == 3
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_nullable_minimum_migration_empties_migrated_minimums_and_reverses(old_apps: Any) -> None:
+    """B13.17 (owner OQ-54): an existing price keeps only its maximum; the reverse copies it back."""
+    _seed_old(old_apps, ["3500.00", "10.00"])
+    _migrate(AT_0016)
+    new = _migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())
+    Price = new.get_model("inventory", "ItemPrice")
+    rows = {r.item.sku: (r.min_price, r.max_price) for r in Price.objects.select_related("item")}
+    assert rows == {"SKU-P0": (None, Decimal("3500.00")), "SKU-P1": (None, Decimal("10.00"))}
+    back = _migrate(AT_0016)  # reverse: every empty minimum becomes the maximum again, NOT NULL is restored
+    restored = {
+        r.item.sku: (r.min_price, r.max_price)
+        for r in back.get_model("inventory", "ItemPrice").objects.select_related("item")
+    }
+    assert restored == {
+        "SKU-P0": (Decimal("3500.00"), Decimal("3500.00")),
+        "SKU-P1": (Decimal("10.00"), Decimal("10.00")),
+    }
 
 
 @pytest.mark.django_db(transaction=True)

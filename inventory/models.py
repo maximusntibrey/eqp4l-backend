@@ -127,7 +127,8 @@ class ItemPrice(models.Model):
     """
 
     item = models.OneToOneField(Item, on_delete=models.PROTECT, related_name="price")
-    min_price = models.DecimalField(max_digits=12, decimal_places=2)  # lowest a seller may charge
+    # lowest a seller may charge; empty until SA or WA enter it (B13.17, owner OQ-54): no sale without it
+    min_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     max_price = models.DecimalField(max_digits=12, decimal_places=2)  # the list price
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey(

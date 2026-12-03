@@ -37,9 +37,25 @@ PAYMENT_CODES = ["cash", "mobile_money", "card"]
 class SaleLineWriteSerializer(serializers.Serializer[object]):
     item_id = serializers.IntegerField(min_value=1)
     quantity = serializers.IntegerField(min_value=1, max_value=1_000_000)
+    # B13.7: the actual price per unit, GHS 2 dp; default the branch's effective maximum. Range checked in
+    # the service.
+    unit_price = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
+
+
+class SaleCustomerWriteSerializer(serializers.Serializer[object]):
+    """B13.9: who bought. The phone is the identity (normalised on the server); the email is optional.
+
+    Content is checked in `customers.services.clean_customer`, so the field names in the error are exact
+    (`customer.name`, `customer.phone`, `customer.email`)."""
+
+    name = serializers.CharField(max_length=200, allow_blank=True, required=False)
+    phone = serializers.CharField(max_length=40, allow_blank=True, required=False)
+    email = serializers.CharField(max_length=254, allow_blank=True, required=False)
+    consent_text = serializers.CharField(max_length=2000, allow_blank=True, required=False)
 
 
 class SaleCreateSerializer(serializers.Serializer[object]):
+    customer = SaleCustomerWriteSerializer(required=False)  # required by the service, with a clear message
     payment_method = serializers.CharField(max_length=30)  # a configurable code, checked in the service
     lines = SaleLineWriteSerializer(many=True, allow_empty=False, max_length=200)  # type: ignore[call-arg]
 
@@ -51,15 +67,33 @@ class SaleCancelSerializer(serializers.Serializer[object]):
 class SaleLineSerializer(serializers.ModelSerializer[SaleLine]):
     sku = serializers.CharField(source="item.sku")
     item_name = serializers.CharField(source="item.name")
-    unit_price = serializers.SerializerMethodField()
+    unit_price = serializers.SerializerMethodField()  # the actual price charged
+    max_price = serializers.SerializerMethodField()  # the list price when sold (B13.8)
+    discount = serializers.SerializerMethodField()  # per unit: max_price minus unit_price
     line_total = serializers.SerializerMethodField()
 
     class Meta:
         model = SaleLine
-        fields = ["id", "item_id", "sku", "item_name", "quantity", "unit_price", "line_total"]
+        fields = [
+            "id",
+            "item_id",
+            "sku",
+            "item_name",
+            "quantity",
+            "unit_price",
+            "max_price",
+            "discount",
+            "line_total",
+        ]
 
     def get_unit_price(self, obj: SaleLine) -> str | None:
         return money(obj.unit_price)
+
+    def get_max_price(self, obj: SaleLine) -> str | None:
+        return money(obj.max_price_snapshot)
+
+    def get_discount(self, obj: SaleLine) -> str | None:
+        return money(obj.discount)
 
     def get_line_total(self, obj: SaleLine) -> str | None:
         return money(obj.line_total)
@@ -67,9 +101,13 @@ class SaleLineSerializer(serializers.ModelSerializer[SaleLine]):
 
 class CostedSaleLineSerializer(SaleLineSerializer):
     unit_cost = serializers.SerializerMethodField()
+    min_price = serializers.SerializerMethodField()  # B13.8: the minimum when sold, Super Admin only
 
     class Meta(SaleLineSerializer.Meta):
-        fields = [*SaleLineSerializer.Meta.fields, "unit_cost"]
+        fields = [*SaleLineSerializer.Meta.fields, "min_price", "unit_cost"]
+
+    def get_min_price(self, obj: SaleLine) -> str | None:
+        return money(obj.min_price_snapshot)
 
     def get_unit_cost(self, obj: SaleLine) -> str | None:
         return money(obj.unit_cost_snapshot)  # 4 dp in the DB, 2 dp in the API
@@ -83,7 +121,18 @@ class SaleCancellationSerializer(serializers.ModelSerializer[SaleCancellation]):
         fields = ["reason", "cancelled_by", "cancelled_role", "cancelled_at"]
 
 
+class SaleCustomerSerializer(serializers.Serializer[object]):
+    """The customer of a sale, shown to the roles that can view the sale (SA, BA, FS; matrix M22)."""
+
+    id = serializers.IntegerField()
+    reference = serializers.CharField()
+    name = serializers.CharField()
+    phone = serializers.CharField()
+    email = serializers.CharField(allow_blank=True)
+
+
 class SaleSerializer(serializers.ModelSerializer[Sale]):
+    customer = SaleCustomerSerializer(allow_null=True)
     location = BranchSerializer()
     staff = serializers.CharField(source="staff.login_id")
     payment_method = serializers.CharField(source="payment_method.code")
@@ -101,6 +150,7 @@ class SaleSerializer(serializers.ModelSerializer[Sale]):
             "staff",
             "status",
             "payment_method",
+            "customer",
             "total",
             "sold_at",
             "lines",

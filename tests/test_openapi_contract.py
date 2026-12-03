@@ -75,7 +75,7 @@ def test_idempotency_key_on_every_state_changing_op(spec: dict[str, Any]) -> Non
         if needs_key:
             count += 1
             assert {"400", "409"} <= set(op["responses"]), (path, method)  # bad key, key conflict
-    assert count == 33  # guards against an op silently dropping out of the check
+    assert count == 36  # guards against an op silently dropping out of the check
 
 
 def test_status_enums_match_mapping(spec: dict[str, Any]) -> None:

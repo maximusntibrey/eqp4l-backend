@@ -17,6 +17,8 @@ APPEND_ONLY_TABLES = [
     "branch_access_switchlog",
     "transfers_dispatchresolution",
     "inventory_importbatch",
+    "warehouse_stockadjustment",
+    "warehouse_stockadjustmentline",
 ]
 
 
