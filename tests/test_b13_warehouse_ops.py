@@ -15,7 +15,7 @@ from django.db import connection
 from audit.models import AuditEvent
 from branches.models import Location, LocationKind
 from config.append_only import AppendOnlyError
-from inventory.models import Brand, Item, StockBalance
+from inventory.models import Item, StockBalance
 from notifications.models import Notification
 from stock_ledger.models import MovementType, StockMovement
 from tests import factories
@@ -33,10 +33,10 @@ TRF = "/api/v1/dispatches/"
 
 @pytest.fixture
 def items(db: None) -> dict[str, Item]:
-    brand, cat = Brand.objects.create(name="HP"), factories.category("Laptop")
+    cat = factories.category("Laptop")
 
     def make(sku: str, status: str = "active") -> Item:
-        return Item.objects.create(sku=sku, name=f"Item {sku}", category=cat, brand=brand, status=status)
+        return Item.objects.create(sku=sku, name=f"Item {sku}", category=cat, status=status)
 
     return {"x": make("SKU-X"), "y": make("SKU-Y"), "draft": make("SKU-D", "draft")}
 
@@ -586,6 +586,37 @@ def test_warehouse_to_warehouse_is_for_super_admin_only(
     assert bal(locations["wh"], x) == (2, 0, 0) and bal(wh2, x) == (3, 0, 0)
     for key in ("wa", "cw", "fs"):
         assert transfer(client_as(users[key]), locations["wh"], wh2, (x, 1)).status_code == 403
+
+
+def test_a_rejected_warehouse_to_warehouse_transfer_returns_the_stock_to_the_sender_atomically(
+    users: dict[str, Any], locations: dict[str, Any], wh2: Location, items: dict[str, Item]
+) -> None:
+    x = items["x"]
+    stock(locations["wh"], x, 5)
+    sa = client_as(users["sa"])
+    made = transfer(sa, locations["wh"], wh2, (x, 3))
+    assert made.status_code == 201, made.content
+    url = f"{TRF}{made.json()['id']}/receive/"
+    assert bal(locations["wh"], x) == (5, 3, 0)
+    for reason in ("", "   "):  # a reason is required; nothing changes
+        refused = call(sa, "POST", url, {"decision": "reject", "reason": reason})
+        assert refused.status_code == 400 and refused.json()["errors"][0]["field"] == "reason"
+    assert bal(locations["wh"], x) == (5, 3, 0)
+    done = call(sa, "POST", url, {"decision": "reject", "reason": "wrong goods"})
+    assert done.status_code == 200 and done.json()["status"] == "rejected", done.content
+    assert bal(locations["wh"], x) == (5, 0, 0)  # reservation released, on hand unchanged
+    assert not StockBalance.objects.filter(location=wh2, item=x).exists()
+    move = StockMovement.objects.get(movement_type=MovementType.DISPATCH_RETURN)
+    assert (move.location_id, move.bucket, move.quantity_delta, move.balance_after) == (
+        locations["wh"].pk,
+        "reserved",
+        -3,
+        0,
+    )
+    assert AuditEvent.objects.filter(action="dispatch_rejected", target_ref=made.json()["reference"]).exists()
+    assert AuditEvent.objects.filter(action="stock_posted", operation_id=move.operation_id).exists()
+    assert call(sa, "POST", url, {"decision": "reject", "reason": "again"}).status_code == 409
+    assert StockMovement.objects.filter(movement_type=MovementType.DISPATCH_RETURN).count() == 1
 
 
 @pytest.mark.parametrize(

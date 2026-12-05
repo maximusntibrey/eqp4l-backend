@@ -14,7 +14,7 @@ from django.db import IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
 
 from audit.models import AuditEvent
-from inventory.models import Brand, Item, ItemPrice
+from inventory.models import Item, ItemPrice
 from tests.api import call, client_as
 from tests.test_items_api import ITEMS, body, make_item
 
@@ -26,11 +26,6 @@ def _media(settings: Any, tmp_path: Path) -> None:
     settings.MEDIA_ROOT = tmp_path
 
 
-@pytest.fixture
-def brand(db: None) -> Brand:
-    return Brand.objects.create(name="HP")
-
-
 def price(item_id: int) -> tuple[Decimal | None, Decimal]:
     row = ItemPrice.objects.get(item_id=item_id)
     return row.min_price, row.max_price
@@ -40,11 +35,9 @@ def price(item_id: int) -> tuple[Decimal | None, Decimal]:
 
 
 @pytest.mark.parametrize("who", ["sa", "wa"])
-def test_super_admin_and_warehouse_admin_set_the_base_range(
-    who: str, users: dict[str, Any], brand: Brand
-) -> None:
+def test_super_admin_and_warehouse_admin_set_the_base_range(who: str, users: dict[str, Any]) -> None:
     client = client_as(users[who])
-    made = make_item(client, brand, min_price="3000.00", max_price="3500.5")
+    made = make_item(client, min_price="3000.00", max_price="3500.5")
     assert made["min_price"] == "3000.00" and made["max_price"] == "3500.50"
     assert made["selling_price"] == "3500.50"  # the read-only alias of the maximum
     assert price(made["id"]) == (Decimal("3000.00"), Decimal("3500.50"))
@@ -76,8 +69,8 @@ def test_super_admin_and_warehouse_admin_set_the_base_range(
         ("10.00", "9999999999.99", True),  # the largest value that fits
     ],
 )
-def test_range_boundaries(low: str, high: str, ok: bool, users: dict[str, Any], brand: Brand) -> None:
-    response = call(client_as(users["sa"]), "POST", ITEMS, body(brand, min_price=low, max_price=high))
+def test_range_boundaries(low: str, high: str, ok: bool, users: dict[str, Any]) -> None:
+    response = call(client_as(users["sa"]), "POST", ITEMS, body(min_price=low, max_price=high))
     assert (response.status_code == 201) is ok, response.content
     if not ok:
         assert (
@@ -87,27 +80,25 @@ def test_range_boundaries(low: str, high: str, ok: bool, users: dict[str, Any], 
         )
 
 
-def test_min_above_max_names_the_field(users: dict[str, Any], brand: Brand) -> None:
-    response = call(client_as(users["sa"]), "POST", ITEMS, body(brand, min_price="50.00", max_price="40.00"))
+def test_min_above_max_names_the_field(users: dict[str, Any]) -> None:
+    response = call(client_as(users["sa"]), "POST", ITEMS, body(min_price="50.00", max_price="40.00"))
     assert response.status_code == 400 and response.json()["errors"][0]["field"] == "min_price"
 
 
-def test_both_ends_or_neither_on_create_and_nothing_is_saved_on_refusal(
-    users: dict[str, Any], brand: Brand
-) -> None:
+def test_both_ends_or_neither_on_create_and_nothing_is_saved_on_refusal(users: dict[str, Any]) -> None:
     sa = client_as(users["sa"])
     for over in ({"min_price": "5.00"}, {"max_price": "5.00"}):
-        response = call(sa, "POST", ITEMS, body(brand, **over))
+        response = call(sa, "POST", ITEMS, body(**over))
         assert response.status_code == 400, over
         assert response.json()["errors"][0]["field"] in ("min_price", "max_price")
     assert Item.objects.count() == 0
-    plain = make_item(sa, brand)  # no price at all is still allowed (activation needs none)
+    plain = make_item(sa)  # no price at all is still allowed (activation needs none)
     assert plain["min_price"] is None and plain["max_price"] is None and plain["selling_price"] is None
 
 
-def test_patch_checks_the_new_end_against_the_stored_other_end(users: dict[str, Any], brand: Brand) -> None:
+def test_patch_checks_the_new_end_against_the_stored_other_end(users: dict[str, Any]) -> None:
     wa = client_as(users["wa"])
-    item = make_item(wa, brand, min_price="100.00", max_price="200.00")
+    item = make_item(wa, min_price="100.00", max_price="200.00")
     url = f"{ITEMS}{item['id']}/"
     assert call(wa, "PATCH", url, {"max_price": "150.00"}).status_code == 200
     assert price(item["id"]) == (Decimal("100.00"), Decimal("150.00"))
@@ -122,20 +113,20 @@ def test_patch_checks_the_new_end_against_the_stored_other_end(users: dict[str, 
     assert price(item["id"]) == (Decimal("10.00"), Decimal("20.00"))
 
 
-def test_patching_one_end_of_an_item_without_a_range_needs_both(users: dict[str, Any], brand: Brand) -> None:
+def test_patching_one_end_of_an_item_without_a_range_needs_both(users: dict[str, Any]) -> None:
     sa = client_as(users["sa"])
-    item = make_item(sa, brand)
+    item = make_item(sa)
     response = call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"max_price": "10.00"})
     assert response.status_code == 400 and not ItemPrice.objects.exists()
     ok = call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"min_price": "5.00", "max_price": "10.00"})
     assert ok.status_code == 200 and price(item["id"]) == (Decimal("5.00"), Decimal("10.00"))
 
 
-def test_selling_price_is_read_only_on_write(users: dict[str, Any], brand: Brand) -> None:
+def test_selling_price_is_read_only_on_write(users: dict[str, Any]) -> None:
     sa = client_as(users["sa"])
-    refused = call(sa, "POST", ITEMS, body(brand, selling_price="10.00"))
+    refused = call(sa, "POST", ITEMS, body(selling_price="10.00"))
     assert refused.status_code == 400 and refused.json()["errors"][0]["field"] == "selling_price"
-    item = make_item(sa, brand, min_price="1.00", max_price="2.00")
+    item = make_item(sa, min_price="1.00", max_price="2.00")
     again = call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"selling_price": "10.00"})
     assert again.status_code == 400 and price(item["id"]) == (Decimal("1.00"), Decimal("2.00"))
 
@@ -144,21 +135,19 @@ def test_selling_price_is_read_only_on_write(users: dict[str, Any], brand: Brand
 
 
 @pytest.mark.parametrize("who", ["ba", "fs", "cw"])
-def test_no_other_role_can_write_a_range(who: str, users: dict[str, Any], brand: Brand) -> None:
+def test_no_other_role_can_write_a_range(who: str, users: dict[str, Any]) -> None:
     sa = client_as(users["sa"])
-    item = make_item(sa, brand, min_price="1.00", max_price="2.00")
+    item = make_item(sa, min_price="1.00", max_price="2.00")
     client = client_as(users[who])
-    assert call(client, "POST", ITEMS, body(brand, min_price="1.00", max_price="2.00")).status_code == 403
+    assert call(client, "POST", ITEMS, body(min_price="1.00", max_price="2.00")).status_code == 403
     assert call(client, "PATCH", f"{ITEMS}{item['id']}/", {"max_price": "9.00"}).status_code == 403
     assert price(item["id"]) == (Decimal("1.00"), Decimal("2.00"))
 
 
-def test_a_stored_manage_prices_grant_no_longer_lets_branch_roles_write(
-    users: dict[str, Any], brand: Brand
-) -> None:
+def test_a_stored_manage_prices_grant_no_longer_lets_branch_roles_write(users: dict[str, Any]) -> None:
     from roles.models import UserPermission
 
-    item = make_item(client_as(users["sa"]), brand, min_price="1.00", max_price="2.00")
+    item = make_item(client_as(users["sa"]), min_price="1.00", max_price="2.00")
     for key in ("ba", "fs"):
         UserPermission.objects.create(user=users[key], permission="manage_prices", granted_by=users["sa"])
         denied = call(client_as(users[key]), "PATCH", f"{ITEMS}{item['id']}/", {"max_price": "9.00"})
@@ -166,8 +155,8 @@ def test_a_stored_manage_prices_grant_no_longer_lets_branch_roles_write(
 
 
 @pytest.mark.parametrize("who", ["cw"])
-def test_the_minimum_never_reaches_other_roles(who: str, users: dict[str, Any], brand: Brand) -> None:
-    item = make_item(client_as(users["sa"]), brand, min_price="3000.00", max_price="3500.00")
+def test_the_minimum_never_reaches_other_roles(who: str, users: dict[str, Any]) -> None:
+    item = make_item(client_as(users["sa"]), min_price="3000.00", max_price="3500.00")
     client = client_as(users[who])
     detail = call(client, "GET", f"{ITEMS}{item['id']}/").json()
     listing = call(client, "GET", ITEMS).json()["results"]
@@ -179,9 +168,9 @@ def test_the_minimum_never_reaches_other_roles(who: str, users: dict[str, Any], 
     assert "3000.00" not in find.content.decode()
 
 
-def test_the_price_change_is_audited_with_both_ends(users: dict[str, Any], brand: Brand) -> None:
+def test_the_price_change_is_audited_with_both_ends(users: dict[str, Any]) -> None:
     wa = client_as(users["wa"])
-    item = make_item(wa, brand, min_price="100.00", max_price="200.00")
+    item = make_item(wa, min_price="100.00", max_price="200.00")
     call(wa, "PATCH", f"{ITEMS}{item['id']}/", {"max_price": "250.00"})
     event = AuditEvent.objects.filter(action="item_updated", target_ref=item["sku"]).latest("id")
     before, after = event.before_values or {}, event.after_values or {}
@@ -194,20 +183,20 @@ def test_the_price_change_is_audited_with_both_ends(users: dict[str, Any], brand
 
 
 @pytest.mark.parametrize(("low", "high"), [("0.00", "5.00"), ("-1.00", "5.00"), ("6.00", "5.00")])
-def test_the_database_refuses_an_illegal_range(low: str, high: str, brand: Brand) -> None:
+def test_the_database_refuses_an_illegal_range(low: str, high: str) -> None:
     from tests import factories
 
-    item = Item.objects.create(sku="SKU-DB", name="DB", category=factories.category("Laptop"), brand=brand)
+    item = Item.objects.create(sku="SKU-DB", name="DB", category=factories.category("Laptop"))
     with pytest.raises(IntegrityError), transaction.atomic():
         ItemPrice.objects.create(item=item, min_price=Decimal(low), max_price=Decimal(high))
     assert not ItemPrice.objects.exists()
     ItemPrice.objects.create(item=item, min_price=Decimal("5.00"), max_price=Decimal("5.00"))  # min == max
 
 
-def test_selling_price_is_a_property_alias_of_the_maximum(brand: Brand) -> None:
+def test_selling_price_is_a_property_alias_of_the_maximum() -> None:
     from tests import factories
 
-    item = Item.objects.create(sku="SKU-AL", name="AL", category=factories.category("Laptop"), brand=brand)
+    item = Item.objects.create(sku="SKU-AL", name="AL", category=factories.category("Laptop"))
     row = ItemPrice.objects.create(item=item, min_price=Decimal("1.00"), max_price=Decimal("9.00"))
     assert row.selling_price == Decimal("9.00")
     with pytest.raises(AttributeError):

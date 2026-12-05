@@ -90,17 +90,22 @@ def test_legacy_fields_copied_to_dynamic_attributes_and_stock_untouched(old_apps
         "mpn": "OM16-X",
         "condition": "refurbished",
         "grade": "B",
+        "brand": "HP",  # B14.3: the brand became an attribute
     }
     # empty strings, null sub-type and null grade are not stored; condition default is kept
-    assert NewItem.objects.get(sku="SKU-M2").dynamic_attributes == {"condition": "new"}
-    assert NewItem.objects.get(sku="SKU-M3").dynamic_attributes == {"condition": "new"}
-    assert NewItem.objects.get(sku="SKU-M4").dynamic_attributes == {"subtype": "Battery", "condition": "used"}
+    assert NewItem.objects.get(sku="SKU-M2").dynamic_attributes == {"condition": "new", "brand": "HP"}
+    assert NewItem.objects.get(sku="SKU-M3").dynamic_attributes == {"condition": "new", "brand": "HP"}
+    assert NewItem.objects.get(sku="SKU-M4").dynamic_attributes == {
+        "subtype": "Battery",
+        "condition": "used",
+        "brand": "HP",
+    }
 
     # definitions exist for every category, with the category's own sub-type names as options
     for name, expected_subtypes in (("Laptop", ["Gaming"]), ("Laptop Part", ["Battery"])):
         category = NewCategory.objects.get(name=name)
         definitions = {a.internal_key: a for a in NewAttribute.objects.filter(category=category)}
-        assert set(definitions) == {"subtype", "model_name", "mpn", "condition", "grade"}
+        assert set(definitions) == {"subtype", "model_name", "mpn", "condition", "grade", "brand"}
         assert definitions["subtype"].data_type == "select"
         assert definitions["subtype"].options == expected_subtypes
         assert definitions["condition"].options == ["new", "refurbished", "used"]
@@ -187,9 +192,10 @@ def test_key_specs_are_copied_into_dynamic_attributes_before_the_column_is_dropp
         "ram_gb": 16,
         "touchscreen": True,
         "screen_size_in": "15.6",
+        "brand": "HP",
     }
-    assert NewItem.objects.get(sku="K2").dynamic_attributes == {"ram_gb": 8}
-    assert NewItem.objects.get(sku="K3").dynamic_attributes == {}
+    assert NewItem.objects.get(sku="K2").dynamic_attributes == {"ram_gb": 8, "brand": "HP"}
+    assert NewItem.objects.get(sku="K3").dynamic_attributes == {"brand": "HP"}
     kinds = {
         (a.category.internal_key, a.internal_key): a.data_type
         for a in NewAttribute.objects.select_related("category")

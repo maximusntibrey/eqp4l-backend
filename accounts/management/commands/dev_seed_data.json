@@ -38,6 +38,13 @@
           "internal_key": "colour",
           "name": "Colour",
           "data_type": "text"
+        },
+        {
+          "internal_key": "brand",
+          "name": "Brand",
+          "data_type": "text",
+          "is_searchable": true,
+          "show_in_list": true
         }
       ]
     },
@@ -55,6 +62,13 @@
             "Used"
           ],
           "required": true
+        },
+        {
+          "internal_key": "brand",
+          "name": "Brand",
+          "data_type": "text",
+          "is_searchable": true,
+          "show_in_list": true
         }
       ]
     },
@@ -66,15 +80,16 @@
           "internal_key": "colour",
           "name": "Colour",
           "data_type": "text"
+        },
+        {
+          "internal_key": "brand",
+          "name": "Brand",
+          "data_type": "text",
+          "is_searchable": true,
+          "show_in_list": true
         }
       ]
     }
-  ],
-  "brands": [
-    "HP",
-    "Dell",
-    "Lenovo",
-    "Logitech"
   ],
   "items": [
     {

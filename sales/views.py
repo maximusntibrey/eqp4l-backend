@@ -9,7 +9,7 @@ from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, extend_schema_field
 from rest_framework import generics, serializers
 from rest_framework.permissions import BasePermission
 from rest_framework.request import Request
@@ -18,15 +18,18 @@ from rest_framework.views import APIView
 
 from accounts.models import User
 from accounts.serializers import BranchSerializer, ErrorSerializer
+from audit.services import record_event
 from config.errors import ApiError
 from config.idempotency import idempotent, operation_id_for
 from inventory.services import money
 from inventory.stock_views import visible_location
+from reports.files import IgnoreAcceptNegotiation, file_response
+from reports.render import receipt_pdf
 from roles import constants as c
 from roles.permissions import action_permissions
 from roles.services import active_role
 from sales import services
-from sales.models import Sale, SaleCancellation, SaleLine, SaleStatus
+from sales.models import Receipt, ReceiptKind, Sale, SaleCancellation, SaleLine, SaleStatus
 
 ERROR = OpenApiResponse(ErrorSerializer)
 IDEMPOTENCY = OpenApiParameter("Idempotency-Key", OpenApiTypes.UUID, OpenApiParameter.HEADER, required=True)
@@ -140,6 +143,8 @@ class SaleSerializer(serializers.ModelSerializer[Sale]):
     total = serializers.SerializerMethodField()
     lines = SaleLineSerializer(many=True)
     cancellation = SaleCancellationSerializer(allow_null=True)
+    receipt_number = serializers.SerializerMethodField()  # B14.11; null for sales before CR5
+    credit_note_number = serializers.SerializerMethodField()  # B14.14; set once the sale is voided
 
     class Meta:
         model = Sale
@@ -155,10 +160,31 @@ class SaleSerializer(serializers.ModelSerializer[Sale]):
             "sold_at",
             "lines",
             "cancellation",
+            "receipt_number",
+            "credit_note_number",
         ]
 
     def get_total(self, obj: Sale) -> str | None:
         return money(obj.total)
+
+    def _number(self, obj: Sale, kind: str) -> str | None:
+        return next((r.number for r in obj.receipts.all() if r.kind == kind), None)
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_receipt_number(self, obj: Sale) -> str | None:
+        return self._number(obj, ReceiptKind.RECEIPT)
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_credit_note_number(self, obj: Sale) -> str | None:
+        return self._number(obj, ReceiptKind.CREDIT_NOTE)
+
+
+class ReceiptSerializer(serializers.ModelSerializer[Receipt]):
+    snapshot = serializers.JSONField()
+
+    class Meta:
+        model = Receipt
+        fields = ["number", "kind", "issued_at", "snapshot"]
 
 
 class CostedSaleSerializer(SaleSerializer):
@@ -243,7 +269,12 @@ class SaleListCreateView(generics.GenericAPIView[Sale]):
             )
             return 201, dict(SaleSerializer(services.sale_queryset().get(pk=sale.pk)).data)
 
-        return idempotent(request, work)
+        try:
+            return idempotent(request, work)
+        except services.PriceRangeRefused as refused:
+            # the transaction has rolled back: record the blocked attempt on its own (B14.5)
+            services.log_blocked_price(request._request, cast(User, request.user), refused)
+            raise
 
 
 def _own_sale_or_404(request: Request, sale_id: int) -> Sale:
@@ -264,6 +295,61 @@ class SaleDetailView(APIView):
     )
     def get(self, request: Request, id: int) -> Response:
         return Response(SaleSerializer(_own_sale_or_404(request, id)).data)
+
+
+class SaleReceiptsView(APIView):
+    """B14.11: the frozen receipt (and credit note) of a sale a caller may view. Never any minimum or cost."""
+
+    permission_classes = action_permissions("sales.record")
+
+    @extend_schema(
+        operation_id="salesReceipts",
+        tags=["sales"],
+        parameters=[OpenApiParameter("id", OpenApiTypes.INT, OpenApiParameter.PATH)],
+        responses={200: ReceiptSerializer(many=True), 401: ERROR, 403: ERROR, 404: ERROR},
+    )
+    def get(self, request: Request, id: int) -> Response:
+        sale = _own_sale_or_404(request, id)
+        return Response(ReceiptSerializer(sale.receipts.order_by("id"), many=True).data)
+
+
+class ReceiptPdfView(APIView):
+    """B14.13 (CR5b): the receipt (or credit note) as a PDF, drawn from its frozen snapshot only. Anyone who
+    can view the sale may download it (SA any branch, BA and FS the own branch); another branch's receipt
+    looks like a missing one. Every download is audit-logged (who, which receipt; no customer details)."""
+
+    permission_classes = action_permissions("receipts.download")
+    content_negotiation_class = IgnoreAcceptNegotiation
+
+    @extend_schema(
+        operation_id="receiptsPdf",
+        tags=["sales"],
+        parameters=[OpenApiParameter("number", OpenApiTypes.STR, OpenApiParameter.PATH)],
+        responses={
+            200: OpenApiResponse(description="The receipt as a PDF file.", response=OpenApiTypes.BINARY),
+            401: ERROR,
+            403: ERROR,
+            404: ERROR,
+        },
+    )
+    def get(self, request: Request, number: str) -> Any:
+        receipt = (
+            Receipt.objects.filter(number=number, sale__in=_in_scope(request)).select_related("sale").first()
+        )
+        if receipt is None:
+            raise ApiError(404, "not_found", "No such receipt.")
+        user = cast(User, request.user)
+        record_event(
+            "receipt_downloaded",
+            request=request._request,
+            actor=user,
+            actor_role=active_role(user) or "",
+            location=receipt.sale.location,
+            target_type="receipt",
+            target_ref=receipt.number,
+            after={"sale_reference": receipt.sale.reference, "kind": receipt.kind},
+        )
+        return file_response(receipt_pdf(receipt.snapshot, receipt.number), "pdf", f"{receipt.number}.pdf")
 
 
 class SaleCancelView(APIView):

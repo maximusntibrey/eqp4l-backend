@@ -24,7 +24,8 @@ from inventory.pricing import effective_ranges
 from roles import constants as c
 from roles.permissions import require_action, require_location
 from roles.services import active_role
-from sales.models import PaymentMethod, Sale, SaleCancellation, SaleLine, SaleStatus
+from sales.models import PaymentMethod, ReceiptKind, Sale, SaleCancellation, SaleLine, SaleStatus
+from sales.receipts import issue_receipt
 from stock_ledger.models import Bucket, MovementType, SourceType, StockMovement
 from stock_ledger.services import StockChange, post_stock_changes
 from warehouse.services import active_items
@@ -32,10 +33,41 @@ from warehouse.services import active_items
 MAX_TOTAL = Decimal(10) ** 10
 
 
+class PriceRangeRefused(ApiError):
+    """A sale line priced outside the branch's range (B13.7). The view logs it AFTER the request's transaction
+    has rolled back (B14.5), so the audit row survives the 400. It carries no bound: the message never names
+    one."""
+
+    def __init__(self, message: str, field: str, *, sku: str, entered: Decimal, list_price: Decimal) -> None:
+        super().__init__(400, "validation_error", message, field)
+        self.sku, self.entered, self.list_price = sku, entered, list_price
+
+
+def log_blocked_price(request: HttpRequest, actor: User, refused: PriceRangeRefused) -> None:
+    """B14.5 (CR8, CR4): who tried which item at which branch for which price. Called outside the rolled-back
+    transaction, so the event exists even though the sale returned 400. No minimum is ever written."""
+    location = working_branch(actor, request)
+    record_event(
+        "sale_price_blocked",
+        request=request,
+        actor=actor,
+        actor_role=active_role(actor) or "",
+        location=location,
+        target_type="item",
+        target_ref=refused.sku,
+        after={
+            "sku": refused.sku,
+            "branch_id": location.pk if location else None,
+            "entered_price": str(refused.entered),
+            "list_price": str(refused.list_price),
+        },
+    )
+
+
 def sale_queryset() -> QuerySet[Sale]:
     return Sale.objects.select_related(
         "location", "staff", "payment_method", "customer", "cancellation__cancelled_by"
-    ).prefetch_related("lines__item")
+    ).prefetch_related("lines__item", "receipts")
 
 
 def record_sale(request: HttpRequest, actor: User, data: dict[str, Any], operation_id: uuid.UUID) -> Sale:
@@ -86,11 +118,13 @@ def record_sale(request: HttpRequest, actor: User, data: dict[str, Any], operati
             )
         price = line.get("unit_price", found.max_price)
         if not found.min_price <= price <= found.max_price:
-            raise ApiError(
-                400,
-                "validation_error",
-                f"The price of {name} must be between GHS {found.min_price} and GHS {found.max_price}.",
+            raise PriceRangeRefused(
+                # Owner decision 2026-12-04: no bound in the message (Front Staff never see the minimum).
+                f"The price of {name} is outside the allowed range.",
                 f"lines[{i}].unit_price",
+                sku=items[line["item_id"]].sku,
+                entered=price,
+                list_price=found.max_price,
             )
         prices[line["item_id"]] = price
     role = active_role(actor) or ""
@@ -133,6 +167,7 @@ def record_sale(request: HttpRequest, actor: User, data: dict[str, Any], operati
                 for ln in lines
             ]
         )
+        issue_receipt(sale)  # B14.11: numbered and frozen in the same transaction as the sale
         post_stock_changes(
             [
                 StockChange(
@@ -166,6 +201,15 @@ def record_sale(request: HttpRequest, actor: User, data: dict[str, Any], operati
                 "total": str(total),
                 "payment_method": method.code,
                 "customer": customer.reference,  # the reference only: no name, phone or email
+                # B14.5: each line's entered price against the list price (the maximum); never the minimum
+                "prices": [
+                    {
+                        "sku": row.item.sku,
+                        "entered_price": str(row.unit_price),
+                        "list_price": str(row.max_price_snapshot),
+                    }
+                    for row in rows
+                ],
             },
             operation_id=operation_id,
         )
@@ -228,6 +272,9 @@ def cancel_sale(
         )
         sale.status = SaleStatus.CANCELLED
         sale.save(update_fields=["status"])
+        # B14.14: the void issues a numbered credit note; the original receipt is never touched
+        original = sale.receipts.filter(kind=ReceiptKind.RECEIPT).first()
+        issue_receipt(sale, ReceiptKind.CREDIT_NOTE, original.number if original else None)
         record_event(
             "sale_cancelled",
             request=request,

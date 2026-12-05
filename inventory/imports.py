@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from django.conf import settings
 from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
 from django.http import HttpRequest
@@ -28,13 +29,14 @@ from inventory import services
 from inventory.models import (
     Attribute,
     AttributeDataType,
-    Brand,
     Category,
     ImportBatch,
     Item,
+    ItemPrice,
     ItemStatus,
     StockBalance,
 )
+from inventory.pricing import audit_base_range_change
 from roles.permissions import has_action, require_action, require_location
 from roles.services import active_role
 from stock_ledger.models import Bucket, MovementType, SourceType
@@ -45,15 +47,19 @@ EXTRA = "_extra"
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ROWS = 5000
 MAX_QUANTITY = 1_000_000
-ITEM_COLUMNS = ["category", "brand"]
+ITEM_COLUMNS = ["category"]
 REQUIRED_COLUMNS = ["opening_quantity", "unit_cost"]
-# `name` is accepted in old files but ignored: the item name is made from the category and its attributes
-# (B13.21).
-OPTIONAL_COLUMNS = ["name", "sku", "selling_price", "reorder_level", "bin_label"]
-# CR1 (B11.3): any other column is the internal key of a category attribute. The header may use any key that
-# exists in some category; each row is then checked against its own category (B14.10 completes the format).
+OPTIONAL_COLUMNS = ["sku", "min_price", "max_price", "reorder_level", "bin_label"]
+# B14.10: no hard-coded item columns. Any other column is the internal key of an attribute of the row's
+# category (a brand is one, B14.3). The old `name` (made by the system, B13.21), `brand` (an attribute
+# now) and `selling_price` (min_price and max_price) columns are dropped and refused with a hint.
 BASE_COLUMNS = ITEM_COLUMNS + REQUIRED_COLUMNS + OPTIONAL_COLUMNS
-MAX_LENGTH = {"sku": 40, "name": 200, "bin_label": 40}
+LEGACY_HINTS = {
+    "brand": "brand is an attribute of the category now: add it to the category, then use its key",
+    "name": "name is made from the category and its attributes",
+    "selling_price": "selling_price is now min_price and max_price",
+}
+MAX_LENGTH = {"sku": 40, "bin_label": 40}
 WHOLE_SIGNED = re.compile(r"^-?\d{1,15}$")
 MULTI_SEPARATOR = ";"
 MONEY = re.compile(r"^\d{1,10}(\.\d{1,2})?$")
@@ -87,10 +93,13 @@ def _parse(upload: UploadedFile) -> list[tuple[int, dict[str, str]]]:
         raise ApiError(400, "validation_error", f"Repeated columns: {', '.join(repeated)}.", "file")
     attribute_keys = set(Attribute.objects.values_list("internal_key", flat=True))
     unknown = [h for h in header if h not in BASE_COLUMNS and h not in attribute_keys]
+    legacy = [LEGACY_HINTS[h] for h in unknown if h in LEGACY_HINTS]
     missing = [h for h in REQUIRED_COLUMNS if h not in header]
     if unknown or missing:
-        problem = (f"Unknown columns: {', '.join(unknown)}. " if unknown else "") + (
-            f"Missing columns: {', '.join(missing)}." if missing else ""
+        problem = (
+            (f"Unknown columns: {', '.join(unknown)}. " if unknown else "")
+            + (f"({'; '.join(legacy)}.) " if legacy else "")
+            + (f"Missing columns: {', '.join(missing)}." if missing else "")
         )
         raise ApiError(400, "validation_error", problem.strip(), "file")
     reader.fieldnames = header
@@ -167,24 +176,32 @@ def _lookup(row: dict[str, str]) -> dict[str, Any]:
     category = Category.objects.filter(name__iexact=row["category"]).first()
     if category is None:
         raise ApiError(400, "validation_error", "Unknown category.", "category")
-    brand = Brand.objects.filter(name__iexact=row["brand"], is_active=True).first()
-    if brand is None:
-        raise ApiError(400, "validation_error", "Unknown or inactive brand.", "brand")
     attributes = _attribute_values(category, row)
     data: dict[str, Any] = {
         "category_id": category.pk,
-        "brand_id": brand.pk,
         "dynamic_attributes": attributes,
     }
     if row.get("sku"):
         data["sku"] = row["sku"]
-    if row.get("selling_price"):
-        # Legacy single-price column (B14.10 replaces it with min and max): one price is the range min = max.
-        price = _money(row["selling_price"], "selling_price")
-        if price <= 0:
-            raise ApiError(400, "validation_error", "A price must be above 0.", "selling_price")
-        data["min_price"] = data["max_price"] = price
+    low, high = _price_cells(row)
+    if low is not None and high is not None:
+        data["min_price"], data["max_price"] = low, high
     return data
+
+
+def _price_cells(row: dict[str, str]) -> tuple[Decimal | None, Decimal | None]:
+    """The price range cells of a row. A maximum alone is allowed (the item then needs a minimum, B13.17); a
+    minimum alone is not."""
+    low = _money(row["min_price"], "min_price") if row.get("min_price") else None
+    high = _money(row["max_price"], "max_price") if row.get("max_price") else None
+    if low is not None and high is None:
+        raise ApiError(400, "validation_error", "Enter the maximum price too.", "max_price")
+    for value, field in ((low, "min_price"), (high, "max_price")):
+        if value is not None and value <= 0:
+            raise ApiError(400, "validation_error", "A price must be above 0.", field)
+    if low is not None and high is not None and low > high:
+        raise ApiError(400, "validation_error", "The minimum cannot be above the maximum.", "min_price")
+    return low, high
 
 
 def _plan_row(
@@ -211,18 +228,24 @@ def _plan_row(
     if existing is not None:
         if existing.status == ItemStatus.DISCONTINUED:
             raise ApiError(400, "validation_error", "A discontinued item cannot receive stock.", "sku")
-        if row.get("selling_price"):
-            raise ApiError(
-                400,
-                "validation_error",
-                "Change the price of an existing item on the item screen.",
-                "selling_price",
-            )
+        for field in ("min_price", "max_price"):
+            if row.get(field):
+                raise ApiError(
+                    400,
+                    "validation_error",
+                    "Change the price of an existing item on the item screen or with the bulk minimum.",
+                    field,
+                )
         item, created = existing, False
     else:
-        if row.get("selling_price") and not has_action(actor, "prices.manage"):
-            raise ApiError(403, "permission_denied", "You are not allowed to set prices.", "selling_price")
-        item, _ = services.create_item(request, actor, _lookup(row))
+        if (row.get("min_price") or row.get("max_price")) and not has_action(actor, "prices.manage"):
+            raise ApiError(403, "permission_denied", "You are not allowed to set prices.", "max_price")
+        data = _lookup(row)
+        item, _ = services.create_item(request, actor, data)
+        _, high = _price_cells(row)
+        if high is not None and "max_price" not in data:  # a maximum without a minimum
+            ItemPrice.objects.create(item=item, min_price=None, max_price=high, updated_by=actor)
+            audit_base_range_change(request, actor, item, None, (None, services.money(high)))
         created = True
     if item.pk in seen:
         raise ApiError(400, "validation_error", "This SKU appears twice in the file.", "sku")
@@ -265,6 +288,15 @@ def import_items(
         if location is None:
             raise ApiError(400, "validation_error", "Choose an active location.", "location_id")
     require_location(actor, location, request.session)
+    if location.kind == LocationKind.BRANCH and not settings.BRANCH_OPENING_IMPORTS_ALLOWED:
+        # B14.9 (CR7): stock at a branch comes from warehouse assignments; an opening balance here would
+        # have no warehouse source. The reconciliation report lists what already exists.
+        raise ApiError(
+            400,
+            "validation_error",
+            "Branch stock comes from warehouse assignments. Load the opening stock into a warehouse.",
+            "location_id",
+        )
     rows = _parse(upload)
     role = active_role(actor) or ""
     errors: list[dict[str, Any]] = []

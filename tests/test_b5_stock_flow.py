@@ -15,7 +15,7 @@ from django.db import connection
 from rest_framework.test import APIClient
 
 from audit.models import AuditEvent
-from inventory.models import Brand, Item, ItemCost, ItemStatus, StockBalance
+from inventory.models import Item, ItemCost, ItemStatus, StockBalance
 from roles import constants as c
 from roles.models import UserPermission
 from stock_ledger.models import MovementType, StockMovement
@@ -31,11 +31,10 @@ WAITING = "/api/v1/dispatches/waiting/"
 
 @pytest.fixture
 def items(locations: dict[str, Any]) -> dict[str, Item]:
-    brand = Brand.objects.create(name="HP")
     cat = factories.category("Laptop")
 
     def make(sku: str, status: str = ItemStatus.ACTIVE) -> Item:
-        return Item.objects.create(sku=sku, name=f"Item {sku}", category=cat, brand=brand, status=status)
+        return Item.objects.create(sku=sku, name=f"Item {sku}", category=cat, status=status)
 
     return {"x": make("SKU-X"), "y": make("SKU-Y"), "draft": make("SKU-D", ItemStatus.DRAFT)}
 

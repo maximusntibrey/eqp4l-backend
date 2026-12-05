@@ -19,6 +19,7 @@ APPEND_ONLY_TABLES = [
     "inventory_importbatch",
     "warehouse_stockadjustment",
     "warehouse_stockadjustmentline",
+    "sales_receipt",
     "accounts_loginidsequence",  # not append-only, but TRUNCATE-guarded too
 ]
 
@@ -124,7 +125,7 @@ def _no_throttling_unless_a_test_asks(settings: Any) -> Iterator[None]:
     from django.core.cache import cache
 
     cache.clear()
-    settings.THROTTLE_RATES = {"auth": "100000/min", "writes": "100000/min", "public": "100000/min"}
+    settings.THROTTLE_RATES = dict.fromkeys(("auth", "writes", "public", "reads"), "100000/min")
     settings.NUM_PROXIES = 0
     yield
     cache.clear()

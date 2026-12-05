@@ -15,7 +15,7 @@ from django.db import IntegrityError, transaction
 from audit.models import AuditEvent
 from config.errors import ApiError
 from inventory import pricing
-from inventory.models import BranchPrice, Brand, Item, ItemPrice
+from inventory.models import BranchPrice, Item, ItemPrice
 from tests import factories
 from tests.test_b6_sales import items, sell, shop, stock  # noqa: F401
 
@@ -29,7 +29,6 @@ def item(locations: dict[str, Any]) -> Item:
         sku="SKU-OV",
         name="Override item",
         category=factories.category("Laptop"),
-        brand=Brand.objects.create(name="Dell"),
         status="active",
     )
     ItemPrice.objects.create(item=row, min_price=D("80.00"), max_price=D("100.00"))
@@ -73,7 +72,6 @@ def test_an_item_without_any_range_has_no_effective_range(
         sku="SKU-BARE",
         name="Bare",
         category=factories.category("Laptop"),
-        brand=Brand.objects.create(name="B"),
     )
     assert rng(bare.pk, locations["a"]) is None
     set_(users["wa"], bare, [locations["a"]], D("5.00"), D("6.00"))  # an override works without a base
@@ -96,7 +94,7 @@ def test_removing_an_override_reverts_the_branch_and_a_base_change_flows_to_the_
 def test_the_bulk_function_answers_many_items_in_one_query(
     item: Item, users: dict[str, Any], locations: dict[str, Any], django_assert_num_queries: Any
 ) -> None:
-    other = Item.objects.create(sku="SKU-O2", name="O2", category=item.category, brand=item.brand)
+    other = Item.objects.create(sku="SKU-O2", name="O2", category=item.category)
     ItemPrice.objects.create(item=other, min_price=D("1.00"), max_price=D("2.00"))
     set_(users["sa"], other, [locations["a"]], D("1.50"), D("3.00"))
     with django_assert_num_queries(2):  # base ranges, overrides
@@ -181,7 +179,7 @@ def test_the_override_is_prefilled_from_the_base_when_no_range_is_sent(
     )
     row = BranchPrice.objects.get()
     assert (row.min_price, row.max_price) == (D("80.00"), D("100.00"))
-    bare = Item.objects.create(sku="SKU-B2", name="B2", category=item.category, brand=item.brand)
+    bare = Item.objects.create(sku="SKU-B2", name="B2", category=item.category)
     with pytest.raises(ApiError) as exc:
         pricing.set_branch_overrides(None, users["sa"], bare.pk, [locations["a"].pk], None, None, "r")
     assert exc.value.status == 400 and exc.value.field == "min_price"

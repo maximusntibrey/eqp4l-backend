@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from inventory.models import BranchPrice, Brand, Item, ItemPrice, StockBalance
+from inventory.models import BranchPrice, Item, ItemPrice, StockBalance
 from sales.models import Sale, SaleLine
 from stock_ledger.models import StockMovement
 from tests import factories
@@ -25,7 +25,6 @@ def make_item(sku: str = "SKU-R", low: str | None = "80.00", high: str = "100.00
         sku=sku,
         name=f"Item {sku}",
         category=factories.category("Laptop"),
-        brand=Brand.objects.get_or_create(name="HP")[0],
         status="active",
     )
     ItemPrice.objects.create(item=item, min_price=Decimal(low) if low else None, max_price=Decimal(high))
@@ -75,9 +74,10 @@ def test_sa_and_wa_see_the_full_base_range_ba_and_fs_their_own_branch_effective_
     fs = client_as(users["fs"])
     call(fs, "PUT", "/api/v1/working-branch/", {"branch_id": locations["b"].pk})
     row = call(fs, "GET", f"/api/v1/items/{item.pk}/").json()
-    assert (row["min_price"], row["max_price"]) == ("80.00", "100.00")  # branch B has no override
+    # Owner decision 2026-12-04: Front Staff see the branch's maximum only, never the minimum
+    assert "min_price" not in row and row["max_price"] == "100.00"  # branch B has no override
     listing = call(fs, "GET", "/api/v1/items/").json()["results"][0]
-    assert (listing["min_price"], listing["max_price"]) == ("80.00", "100.00")
+    assert "min_price" not in listing and listing["max_price"] == "100.00"
 
 
 def test_the_central_warehouse_sees_the_maximum_only(users: dict[str, Any], item: Item) -> None:
@@ -99,12 +99,14 @@ def test_another_branchs_price_never_appears_in_a_branch_users_answers(
     for path in (
         f"/api/v1/items/{item.pk}/",
         "/api/v1/items/",
-        f"/api/v1/items/{item.pk}/branch-availability/",
         "/api/v1/stock/",
         "/api/v1/items/?q=Item",
     ):
         seen += call(ba, "GET", path).content.decode()
     assert "70.00" not in seen and "90.00" not in seen
+    # B14.7: the availability lookup shows another branch's maximum, never its minimum
+    lookup = call(ba, "GET", f"/api/v1/items/{item.pk}/branch-availability/").content.decode()
+    assert "70.00" not in lookup and "90.00" in lookup
 
 
 def test_the_sale_response_hides_the_minimum_from_branch_staff_and_the_costed_one_shows_it(

@@ -94,14 +94,12 @@ def test_a_failing_notification_never_undoes_the_receipt(
 def test_override_changes_notify_the_branch_admin_with_the_maximum_only(
     users: dict[str, Any], locations: Any
 ) -> None:
-    from inventory.models import Brand
     from tests import factories
 
     item = Item.objects.create(
         sku="SKU-N1",
         name="N1",
         category=factories.category("Laptop"),
-        brand=Brand.objects.create(name="Dell"),
         status="active",
     )
     ItemPrice.objects.create(item=item, min_price=Decimal("80.00"), max_price=Decimal("100.00"))

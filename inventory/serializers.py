@@ -12,7 +12,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from inventory.models import Attribute, AttributeDataType, Brand, Category, Item, ItemStatus, StockBalance
+from inventory.models import Attribute, AttributeDataType, Category, Item, ItemStatus, StockBalance
 from inventory.services import money
 from stock_ledger.models import StockMovement
 
@@ -79,26 +79,47 @@ class ReorderSerializer(serializers.Serializer[object]):
     ids = serializers.ListField(child=serializers.IntegerField(min_value=1), allow_empty=False)
 
 
-class BrandSerializer(serializers.ModelSerializer[Brand]):
-    class Meta:
-        model = Brand
-        fields = ["id", "name", "is_active"]
+class ListColumnSerializer(serializers.Serializer[object]):
+    key = serializers.CharField()
+    name = serializers.CharField()
+    data_type = serializers.ChoiceField(choices=AttributeDataType.choices)
+    unit = serializers.CharField()
+    value = serializers.JSONField(allow_null=True)
 
 
-class BrandWriteSerializer(serializers.Serializer[object]):
-    name = serializers.CharField(max_length=80, required=False)  # the column holds 80
-    is_active = serializers.BooleanField(required=False)
+def list_columns(obj: Item, context: Any) -> list[dict[str, Any]]:
+    """The value of each `show_in_list` attribute of the item's category, in display order (B13.13).
+
+    The definitions are read once per request and kept in the serializer context.
+    """
+    by_category = context.get("_list_columns")
+    if by_category is None:
+        by_category = {}
+        rows = Attribute.objects.filter(show_in_list=True, is_active=True).order_by("display_order", "id")
+        for attribute in rows:
+            by_category.setdefault(attribute.category_id, []).append(attribute)
+        context["_list_columns"] = by_category
+    values = obj.dynamic_attributes or {}
+    return [
+        {
+            "key": a.internal_key,
+            "name": a.name,
+            "data_type": a.data_type,
+            "unit": a.unit,
+            "value": values.get(a.internal_key),
+        }
+        for a in by_category.get(obj.category_id, [])
+    ]
 
 
 class ItemSerializer(serializers.ModelSerializer[Item]):
     category_id = serializers.IntegerField(read_only=True)
-    brand_id = serializers.IntegerField(read_only=True)
-    brand_name = serializers.CharField(source="brand.name", read_only=True)
     image_url = serializers.SerializerMethodField()
     max_price = serializers.SerializerMethodField()  # the list price (B12.8)
     min_price = serializers.SerializerMethodField()  # role-aware (B13.6): see `SHOW_MIN`; None until entered
     needs_minimum = serializers.SerializerMethodField()  # B13.17: priced but no minimum, so it cannot be sold
     selling_price = serializers.SerializerMethodField()  # read-only alias of max_price during the transition
+    list_columns = serializers.SerializerMethodField()  # B13.13: the show_in_list attributes of the category
 
     class Meta:
         model = Item
@@ -107,8 +128,6 @@ class ItemSerializer(serializers.ModelSerializer[Item]):
             "sku",
             "name",
             "category_id",
-            "brand_id",
-            "brand_name",
             "description",
             "unit_of_measure",
             "status",
@@ -120,6 +139,7 @@ class ItemSerializer(serializers.ModelSerializer[Item]):
             "max_price",
             "needs_minimum",
             "selling_price",
+            "list_columns",
             "created_at",
             "updated_at",
         ]
@@ -164,6 +184,10 @@ class ItemSerializer(serializers.ModelSerializer[Item]):
     def get_selling_price(self, obj: Item) -> str | None:
         return self.get_max_price(obj)
 
+    @extend_schema_field(ListColumnSerializer(many=True))
+    def get_list_columns(self, obj: Item) -> list[dict[str, Any]]:
+        return list_columns(obj, self.context)
+
 
 class ItemWithCostSerializer(ItemSerializer):
     """The SA and WA variant: cost and the base range's minimum (only these two roles reach it)."""
@@ -201,6 +225,7 @@ RETIRED_ITEM_WRITE_FIELDS = {
     "search_keywords": "search_keywords is no longer part of the item form.",
     "key_specs": "key_specs is retired: send dynamic_attributes.",
     "selling_price": "selling_price is read-only now: send min_price and max_price.",
+    "brand_id": "The brand is an attribute now: send it in dynamic_attributes.",
 }
 
 
@@ -208,13 +233,12 @@ class ItemWriteSerializer(serializers.Serializer[object]):
     """The item form (B13.20, B13.21): a category, its attribute values and the price range, nothing else.
 
     Create needs the category (checked by the service); PATCH sends any subset. The name is derived by the
-    server. `brand_id` stays optional until the brand is removed (B14.3): without it the item gets the brand
-    "Unbranded". A retired field is refused with a message naming it, never silently dropped.
+    server. The brand is an ordinary attribute (B14.3). A retired field is refused with a message naming it,
+    never silently dropped.
     """
 
     sku = serializers.CharField(max_length=40, required=False)
     category_id = serializers.IntegerField(min_value=1, required=False)
-    brand_id = serializers.IntegerField(min_value=1, required=False)
     dynamic_attributes = serializers.DictField(required=False)
     # Base price range (B12.8): checked as a pair by inventory.pricing (0 < min <= max). SA and WA only.
     min_price = serializers.DecimalField(max_digits=12, decimal_places=2, required=False)
@@ -231,7 +255,6 @@ class ItemQuerySerializer(serializers.Serializer[object]):
     q = serializers.CharField(required=False, allow_blank=True)
     status = serializers.ChoiceField(choices=ItemStatus.choices, required=False)
     category_id = serializers.IntegerField(required=False, min_value=1)
-    brand_id = serializers.IntegerField(required=False, min_value=1)
 
 
 STATUS_TARGETS = ["active", "discontinued"]
@@ -293,6 +316,7 @@ class BranchAvailabilitySerializer(serializers.Serializer[object]):
     branch_name = serializers.CharField()
     kind = serializers.ChoiceField(choices=["branch", "warehouse"])
     quantity = serializers.IntegerField(min_value=0)
+    max_price = serializers.CharField(allow_null=True)  # B14.7: the location's maximum (list) price, no range
 
 
 class StockMovementSerializer(serializers.ModelSerializer[StockMovement]):

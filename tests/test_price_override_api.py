@@ -10,7 +10,7 @@ import pytest
 from django.db import connection
 
 from audit.models import AuditEvent
-from inventory.models import BranchPrice, Brand, Item, ItemPrice
+from inventory.models import BranchPrice, Item, ItemPrice
 from tests import factories
 from tests.api import call, client_as
 
@@ -26,7 +26,6 @@ def item(locations: dict[str, Any]) -> Item:
         sku="SKU-OVA",
         name="Override API item",
         category=factories.category("Laptop"),
-        brand=Brand.objects.create(name="Dell"),
         status="active",
     )
     ItemPrice.objects.create(item=row, min_price=D("80.00"), max_price=D("100.00"))
@@ -236,9 +235,7 @@ def test_sa_and_wa_item_reads_keep_the_base_range_and_the_list_costs_no_extra_qu
     call(client_as(users["sa"]), "PUT", url(item), payload(locations))
     assert call(client_as(users["wa"]), "GET", f"/api/v1/items/{item.pk}/").json()["max_price"] == "100.00"
     for n in range(5):
-        row = Item.objects.create(
-            sku=f"SKU-X{n}", name=f"X{n}", category=item.category, brand=item.brand, status="active"
-        )
+        row = Item.objects.create(sku=f"SKU-X{n}", name=f"X{n}", category=item.category, status="active")
         ItemPrice.objects.create(item=row, min_price=D("1.00"), max_price=D("2.00"))
     ba = client_as(users["ba"])
     with django_assert_max_num_queries(25):

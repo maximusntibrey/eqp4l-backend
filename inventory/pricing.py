@@ -20,6 +20,7 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from django.db import transaction
+from django.db.models import Q
 from django.http import HttpRequest
 
 from accounts.models import User
@@ -116,6 +117,33 @@ def save_base_range(item: Item, low_high: tuple[Decimal, Decimal] | None, actor:
         ItemPrice.objects.update_or_create(
             item=item, defaults={"min_price": low_high[0], "max_price": low_high[1], "updated_by": actor}
         )
+
+
+def audit_base_range_change(
+    request: HttpRequest | None,
+    actor: User,
+    item: Item,
+    old: tuple[str | None, str | None] | None,
+    new: tuple[str | None, str | None],
+) -> None:
+    """B14.6 (CR6, CR4): one `price_range_changed` event whenever the BASE range changes: who, item, old and
+    new minimum and maximum (money strings). Branch overrides log their own events, with the reason, which
+    is required there. Nothing is written when the range did not change."""
+
+    def shape(pair: tuple[str | None, str | None]) -> dict[str, Any]:
+        return {"scope": "base", "min_price": pair[0], "max_price": pair[1]}
+
+    if old == new or (old is None and new[1] is None):
+        return
+    record_event(
+        "price_range_changed",
+        request=request,
+        actor=actor,
+        target_type="item",
+        target_ref=item.sku,
+        before=None if old is None else shape(old),
+        after=shape(new),
+    )
 
 
 # ---- branch overrides -------------------------------------------------------------------------------------
@@ -242,6 +270,81 @@ def remove_branch_override(
             after={"reason": reason} if reason else None,
         )
         _notify_branch(location, item, "price_override_removed", None)
+
+
+# ---- bulk minimum (B14.20, CR8) ----------------------------------------------------------------------
+
+MAX_BULK_LINES = 500
+
+
+def items_needing_minimum() -> Any:
+    """Items that cannot be sold yet for want of a minimum: no base range at all, or a range with no minimum.
+
+    Discontinued items are left out (they cannot be sold anyway). Ordered by id."""
+    return (
+        Item.objects.exclude(status="discontinued")
+        .filter(Q(price__isnull=True) | Q(price__min_price__isnull=True))
+        .select_related("price")
+        .order_by("id")
+    )
+
+
+def set_base_minimums(
+    request: HttpRequest | None, actor: User, lines: list[dict[str, Any]], reason: str = ""
+) -> list[tuple[Item, Decimal | None, Decimal]]:
+    """Set the base minimum of many items in one atomic action (SA and WA).
+
+    Each item must already have a maximum (the list price); the minimum must be above 0, at most the maximum,
+    with 2 decimals; an item may appear once. All or nothing: the first bad line is a 400 naming it, and
+    nothing is saved. One `price_range_changed` event per changed item (who, item, old and new range) and one
+    `price_minimums_bulk_set` summary event. Returns (item, old minimum, new minimum) per changed line.
+    """
+    require_action(actor, "prices.manage")
+    reason = reason.strip()
+    if len(reason) > REASON_MAX:
+        raise ApiError(400, "validation_error", f"Use at most {REASON_MAX} characters.", "reason")
+    if not lines:
+        raise ApiError(400, "validation_error", "Send at least one line.", "lines")
+    if len(lines) > MAX_BULK_LINES:
+        raise ApiError(400, "validation_error", f"At most {MAX_BULK_LINES} lines.", "lines")
+    ids = [line["item_id"] for line in lines]
+    for i, item_id in enumerate(ids):
+        if item_id in ids[:i]:
+            raise ApiError(400, "validation_error", "Each item can appear once.", f"lines[{i}].item_id")
+    changed: list[tuple[Item, Decimal | None, Decimal]] = []
+    with transaction.atomic():
+        items = {i.pk: i for i in Item.objects.select_for_update().filter(pk__in=ids).order_by("pk")}
+        prices = {p.item_id: p for p in ItemPrice.objects.select_for_update().filter(item_id__in=ids)}
+        for i, line in enumerate(lines):
+            item, row = items.get(line["item_id"]), prices.get(line["item_id"])
+            field = f"lines[{i}].min_price"
+            if item is None:
+                raise ApiError(400, "validation_error", "No such item.", f"lines[{i}].item_id")
+            if row is None:
+                raise ApiError(400, "validation_error", "Set the item's maximum price first.", field)
+            if item.status == "discontinued":
+                raise ApiError(400, "validation_error", "A discontinued item cannot be priced.", field)
+            try:
+                low, high = validate_range(line["min_price"], row.max_price)
+            except ApiError as exc:  # same message, the field named by its line
+                raise ApiError(exc.status, exc.code, exc.message, field) from None
+            old = row.min_price
+            if old == low:
+                continue
+            before = (None if old is None else money(old), money(high))
+            row.min_price, row.updated_by = low, actor
+            row.save(update_fields=["min_price", "updated_by", "updated_at"])
+            audit_base_range_change(request, actor, item, before, (money(low), money(high)))
+            changed.append((item, old, low))
+        record_event(
+            "price_minimums_bulk_set",
+            request=request,
+            actor=actor,
+            target_type="item",
+            target_ref=f"{len(changed)} of {len(lines)}",
+            after={"lines": len(lines), "changed": len(changed), **({"reason": reason} if reason else {})},
+        )
+    return changed
 
 
 def list_overrides(item_id: int) -> list[BranchPrice]:

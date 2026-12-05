@@ -3,7 +3,7 @@
 from decimal import Decimal
 from typing import Any
 
-from inventory.models import Brand, Item, ItemCost, ItemPrice, StockBalance
+from inventory.models import Item, ItemCost, ItemPrice, StockBalance
 from sales.models import Sale
 from stock_ledger.models import StockMovement
 from tests import factories
@@ -28,7 +28,6 @@ def test_mvp_happy_path_receipt_dispatch_branch_receive_sale_and_find(
         name="HP Pavilion Happy",
         dynamic_attributes={"model_name": "Pavilion"},
         category=category,
-        brand=Brand.objects.create(name="HP"),
         status="active",
     )
     ItemPrice.objects.create(item=item, min_price=Decimal("1250.00"), max_price=Decimal("1250.00"))
@@ -99,7 +98,6 @@ def test_permission_isolation_across_workflows(users: dict[str, Any], locations:
         name="Isolation Laptop",
         dynamic_attributes={"model_name": "I1"},
         category=category,
-        brand=Brand.objects.create(name="ISO"),
         status="active",
     )
     ItemPrice.objects.create(item=item, min_price=Decimal("100.00"), max_price=Decimal("100.00"))

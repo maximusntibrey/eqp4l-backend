@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from inventory.models import Brand, Category, Item, ItemCost, ItemStatus, StockBalance
+from inventory.models import Category, Item, ItemCost, ItemStatus, StockBalance
 from tests.api import call, client_as
 from transfers.models import Dispatch, DispatchStatus
 
@@ -15,9 +15,8 @@ URL = "/api/v1/dashboard/"
 @pytest.fixture
 def stocked(users: dict[str, Any], locations: Any) -> dict[str, Any]:
     category, _ = Category.objects.get_or_create(name="Laptop")
-    brand = Brand.objects.create(name="HP")
     items = [
-        Item.objects.create(sku=f"SKU-{i}", name=f"Item {i}", category=category, brand=brand, status=status)
+        Item.objects.create(sku=f"SKU-{i}", name=f"Item {i}", category=category, status=status)
         for i, status in enumerate([ItemStatus.ACTIVE, ItemStatus.ACTIVE, ItemStatus.DRAFT], start=1)
     ]
     ItemCost.objects.create(item=items[0], average_cost="800.0000")

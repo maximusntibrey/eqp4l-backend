@@ -16,7 +16,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from audit.models import AuditEvent
-from inventory.models import Brand, Item, ItemCost, ItemPrice, ItemStatus, StockBalance
+from inventory.models import Item, ItemCost, ItemPrice, ItemStatus, StockBalance
 from sales.models import Sale, SaleCancellation, SaleLine, SaleStatus
 from stock_ledger.models import Bucket, MovementType, SourceType, StockMovement
 from stock_ledger.services import StockChange, post_stock_changes
@@ -55,11 +55,10 @@ def bal(location: Any, item: Item) -> tuple[int, int]:
 
 @pytest.fixture
 def items(locations: dict[str, Any]) -> dict[str, Item]:
-    brand = Brand.objects.create(name="HP")
     cat = factories.category("Laptop")
 
     def make(sku: str, price: str | None, status: str = ItemStatus.ACTIVE) -> Item:
-        item = Item.objects.create(sku=sku, name=f"Item {sku}", category=cat, brand=brand, status=status)
+        item = Item.objects.create(sku=sku, name=f"Item {sku}", category=cat, status=status)
         if price is not None:
             ItemPrice.objects.create(item=item, min_price=Decimal(price), max_price=Decimal(price))
         return item

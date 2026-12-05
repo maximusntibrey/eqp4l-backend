@@ -14,7 +14,6 @@ from audit.models import AuditEvent
 from config.errors import ApiError
 from inventory import imports
 from inventory.models import (
-    Brand,
     ImportBatch,
     Item,
     ItemCost,
@@ -37,7 +36,6 @@ GOOD = (
 
 @pytest.fixture(autouse=True)
 def reference_brand(locations: Any) -> None:
-    Brand.objects.create(name="HP")
     # A fresh system has no categories (B12.2): the CSV columns are the attribute keys of each category.
     for name in ("Laptop", "Accessory"):
         category = factories.category(name)
@@ -45,6 +43,8 @@ def reference_brand(locations: Any) -> None:
             ("subtype", "select", ["Business", "Gaming", "Laptop chargers", "Mice"]),
             ("model_name", "text", []),
             ("mpn", "text", []),
+            ("brand", "text", []),  # B14.3: an ordinary attribute
+            ("name", "text", []),  # the legacy column is accepted only where a category defines it
             ("condition", "select", ["new", "refurbished", "used"]),
         ]:
             factories.attribute(category, key, data_type, options=options)
@@ -179,6 +179,8 @@ def test_commit_creates_items_cost_balances_ledger_batch_and_audit(
         "model_name": "250 G9",
         "mpn": "MPN-1",
         "condition": "new",
+        "brand": "HP",  # an ordinary attribute (B14.3)
+        "name": "HP 250 G9",  # only because this test's categories define a `name` attribute
     }
     assert ItemCost.objects.get(item=laptop).average_cost == Decimal("1200.5000")
     assert ItemCost.objects.get(item=charger).average_cost == Decimal("15.0000")
@@ -239,8 +241,9 @@ def test_unit_cost_folds_into_the_average_cost_of_an_existing_item(
 
 
 def test_an_existing_item_with_stock_elsewhere_folds_that_stock_in(
-    sa: APIClient, users: dict[str, Any], locations: Any
+    sa: APIClient, users: dict[str, Any], locations: Any, settings: Any
 ) -> None:
+    settings.BRANCH_OPENING_IMPORTS_ALLOWED = True  # a controlled go-live load (B14.9)
     assert (
         send(
             sa,
@@ -268,48 +271,77 @@ def test_zero_quantity_creates_the_item_but_no_stock_and_no_ledger_row(wa: APICl
 
 def test_reorder_level_bin_label_and_price(sa: APIClient, locations: Any) -> None:
     text = (
-        f"{HEADER},selling_price,reorder_level,bin_label\n"
-        ",Cable,Accessory,Mice,HP,C1,M1,new,5,2.00,9.50,3,A-12\n"
-        ",Mouse,Accessory,Mice,HP,C2,M2,new,0,1.00,,,\n"
+        f"{HEADER},min_price,max_price,reorder_level,bin_label\n"
+        ",Cable,Accessory,Mice,HP,C1,M1,new,5,2.00,8.00,9.50,3,A-12\n"
+        ",Mouse,Accessory,Mice,HP,C2,M2,new,0,1.00,,,,\n"
     )
     report = send(sa, text, dry_run=False, location=locations["wh"]).json()
-    assert report["committed"], report
-    cable = Item.objects.order_by("id").first()  # the name is derived (B13.21): the name column is ignored
+    assert report["committed"], report["errors"]
+    cable = Item.objects.order_by("id").first()  # the name is derived (B13.21)
     assert cable is not None
     balance = StockBalance.objects.get(item=cable)
     assert (balance.on_hand, balance.reorder_level, balance.bin_label) == (5, 3, "A-12")
-    assert ItemPrice.objects.get(item=cable).selling_price == Decimal("9.50")
+    price = ItemPrice.objects.get(item=cable)
+    assert (price.min_price, price.max_price, price.selling_price) == (
+        Decimal("8.00"),
+        Decimal("9.50"),
+        Decimal("9.50"),
+    )
     assert ItemPrice.objects.count() == 1  # only the first row had a price
 
 
-def test_a_bin_label_belongs_to_a_warehouse_row(sa: APIClient, locations: Any) -> None:
+def test_a_bin_label_belongs_to_a_warehouse_row(sa: APIClient, locations: Any, settings: Any) -> None:
+    settings.BRANCH_OPENING_IMPORTS_ALLOWED = True
     text = f"{HEADER},bin_label\n,Cable,Accessory,Mice,HP,C1,M1,new,5,2.00,A-12\n"
     report = send(sa, text, dry_run=False, location=locations["a"]).json()
     assert not report["committed"] and report["errors"][0]["field"] == "bin_label"
     assert nothing_written()
 
 
-def test_a_legacy_single_price_becomes_the_range_min_equals_max(wa: APIClient, users: dict[str, Any]) -> None:
-    """CR2 (M2): WA sets prices by role. The legacy column is one price: min = max (B14.10)."""
-    text = f"{HEADER},selling_price\n,Cable,Accessory,Mice,HP,C1,M1,new,5,2.00,9.50\n"
+def test_a_range_is_imported_and_a_maximum_alone_needs_a_minimum(wa: APIClient) -> None:
+    """B14.10: min_price and max_price replace the legacy single price (WA sets prices by role, M2)."""
+    text = f"{HEADER},min_price,max_price\n,Cable,Accessory,Mice,HP,C1,M1,new,5,2.00,,9.50\n"
     assert send(wa, text, dry_run=False).json()["committed"]
     row = ItemPrice.objects.get()
-    assert (row.min_price, row.max_price, row.selling_price) == (
-        Decimal("9.50"),
-        Decimal("9.50"),
-        Decimal("9.50"),
-    )
+    assert (row.min_price, row.max_price) == (None, Decimal("9.50"))  # B13.17: the minimum is still to enter
 
 
-def test_a_zero_price_is_refused_in_the_import(wa: APIClient) -> None:
-    text = f"{HEADER},selling_price\n,Cable,Accessory,Mice,HP,C1,M1,new,5,2.00,0.00\n"
+def test_a_maximum_only_row_audits_the_base_range_change(wa: APIClient) -> None:
+    """B14.6: the CSV path writes the range through its own code, so it must emit the event too."""
+    text = f"{HEADER},min_price,max_price\n,Cable,Accessory,Mice,HP,C1,M1,new,5,2.00,,9.50\n"
+    assert send(wa, text, dry_run=False).json()["committed"]
+    item = Item.objects.get()
+    event = AuditEvent.objects.get(action="price_range_changed", target_ref=item.sku)
+    assert event.before_values is None
+    assert event.after_values == {"scope": "base", "min_price": None, "max_price": "9.50"}
+
+
+@pytest.mark.parametrize(
+    ("cells", "field"),
+    [
+        ("5.00,", "max_price"),  # a minimum alone
+        ("0.00,9.00", "min_price"),
+        (",0.00", "max_price"),
+        ("10.00,9.00", "min_price"),
+        ("1.005,9.00", "min_price"),
+    ],
+)
+def test_a_bad_price_is_refused_naming_the_column(cells: str, field: str, wa: APIClient) -> None:
+    text = f"{HEADER},min_price,max_price\n,Cable,Accessory,Mice,HP,C1,M1,new,5,2.00,{cells}\n"
     report = send(wa, text, dry_run=False).json()
-    assert not report["committed"] and report["errors"][0]["field"] == "selling_price"
+    assert not report["committed"] and report["errors"][0]["field"] == field
+    assert nothing_written()
+
+
+def test_the_legacy_price_column_is_dropped_with_a_hint(wa: APIClient) -> None:
+    text = "category,opening_quantity,unit_cost,selling_price\nLaptop,1,1.00,5.00\n"
+    response = send(wa, text, dry_run=True)
+    assert response.status_code == 400 and "min_price and max_price" in response.json()["message"]
     assert nothing_written()
 
 
 def test_branch_roles_cannot_import_prices_or_anything(users: dict[str, Any], locations: Any) -> None:
-    text = f"{HEADER},selling_price\n,Cable,Accessory,Mice,HP,C1,M1,new,5,2.00,9.50\n"
+    text = f"{HEADER},min_price,max_price\n,Cable,Accessory,Mice,HP,C1,M1,new,5,2.00,5.00,9.50\n"
     for key in ("ba", "fs"):
         assert send(client_as(users[key]), text, dry_run=False, location=locations["wh"]).status_code == 403
     assert nothing_written()
@@ -318,10 +350,9 @@ def test_branch_roles_cannot_import_prices_or_anything(users: dict[str, Any], lo
 def test_a_price_on_an_existing_item_is_refused(wa: APIClient, sa: APIClient, locations: Any) -> None:
     assert send(wa, GOOD, dry_run=False).status_code == 200
     sku = Item.objects.order_by("id").first().sku  # type: ignore[union-attr]
-    report = send(
-        sa, f"sku,opening_quantity,unit_cost,selling_price\n{sku},1,1.00,5.00\n", location=locations["wh"]
-    ).json()
-    assert report["errors"][0]["field"] == "selling_price"
+    text = f"sku,opening_quantity,unit_cost,max_price\n{sku},1,1.00,5.00\n"
+    report = send(sa, text, location=locations["wh"]).json()
+    assert report["errors"][0]["field"] == "max_price"
 
 
 def test_an_imported_sku_is_kept_unchanged(wa: APIClient) -> None:
@@ -339,7 +370,7 @@ def test_every_bad_row_is_reported_with_its_csv_row_number_and_nothing_is_kept(w
         ",Good,Laptop,Business,HP,G1,M1,new,5,10.00\n"  # row 2 fine
         ",NoCost,Laptop,Business,HP,G2,M2,new,5,\n"  # row 3: unit cost required
         ",BadQty,Laptop,Business,HP,G3,M3,new,-1,10.00\n"  # row 4
-        ",BadBrand,Laptop,Business,Nokia,G4,M4,new,1,10.00\n"  # row 5
+        ",AnyBrand,Laptop,Business,Nokia,G4,M4,new,1,10.00\n"  # row 5: a brand is free text now
         ",BadCat,Phone,Business,HP,G5,M5,new,1,10.00\n"  # row 6
         ",BadSub,Laptop,Tablet,HP,G6,M6,new,1,10.00\n"  # row 7
         ",BadCond,Laptop,Business,HP,G7,M7,broken,1,10.00\n"  # row 8
@@ -354,7 +385,6 @@ def test_every_bad_row_is_reported_with_its_csv_row_number_and_nothing_is_kept(w
         assert [(e["row"], e["field"]) for e in report["errors"]] == [
             (3, "unit_cost"),
             (4, "opening_quantity"),
-            (5, "brand"),
             (6, "category"),
             (7, "subtype"),
             (8, "condition"),
@@ -363,7 +393,7 @@ def test_every_bad_row_is_reported_with_its_csv_row_number_and_nothing_is_kept(w
         ]
         assert all(e["message"] for e in report["errors"])
         assert (
-            report["items_created"] == 3 and report["opening_quantity_total"] == 8
+            report["items_created"] == 4 and report["opening_quantity_total"] == 9
         )  # the good rows, planned only
         assert nothing_written()
 

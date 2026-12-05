@@ -10,7 +10,7 @@ from django.db import connection
 
 from audit.models import AuditEvent
 from inventory import category_services as svc
-from inventory.models import Attribute, Brand, Category, Item
+from inventory.models import Attribute, Category, Item
 from tests import factories
 from tests.api import call, client_as
 
@@ -212,7 +212,7 @@ def test_idempotent_create_with_a_generated_key_replays_once(users: dict[str, An
 def dated(users: dict[str, Any], cat: Category) -> dict[str, Any]:
     made = call(client_as(users["sa"]), "POST", url(cat), {"name": "Released", "data_type": "date"})
     assert made.status_code == 201 and made.json()["data_type"] == "date" and made.json()["options"] == []
-    return {"cat": cat, "brand": Brand.objects.create(name="B")}
+    return {"cat": cat}
 
 
 def item(client: Any, ctx: dict[str, Any], value: Any) -> Any:
@@ -222,7 +222,6 @@ def item(client: Any, ctx: dict[str, Any], value: Any) -> Any:
         ITEMS,
         {
             "category_id": ctx["cat"].pk,
-            "brand_id": ctx["brand"].pk,
             "dynamic_attributes": {"released": value},
         },
     )
@@ -263,7 +262,7 @@ def test_bad_dates_are_refused_on_the_attribute_field(
 def test_a_required_date_blocks_activation_until_set(users: dict[str, Any], dated: dict[str, Any]) -> None:
     Attribute.objects.filter(internal_key="released").update(required=True)
     sa = client_as(users["sa"])
-    plain = {"category_id": dated["cat"].pk, "brand_id": dated["brand"].pk}
+    plain = {"category_id": dated["cat"].pk}
     made = call(sa, "POST", ITEMS, plain)
     Item.objects.filter(pk=made.json()["id"]).update(image="items/x.png")
     status_url = f"{ITEMS}{made.json()['id']}/status/"

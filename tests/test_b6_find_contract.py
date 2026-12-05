@@ -10,7 +10,7 @@ import yaml
 from django.core.management import call_command
 from rest_framework.test import APIClient
 
-from inventory.models import Brand, Item, ItemPrice, ItemStatus
+from inventory.models import Item, ItemPrice, ItemStatus
 from stock_ledger.models import Bucket, MovementType, SourceType
 from stock_ledger.services import StockChange, post_stock_changes
 from tests import factories
@@ -28,7 +28,6 @@ def laptop(locations: Any) -> Item:
         sku="SKU-L",
         name="HP EliteBook 840",
         category=factories.category("Laptop"),
-        brand=Brand.objects.create(name="HP"),
         status=ItemStatus.ACTIVE,
         dynamic_attributes={"model_name": "840 G8"},
     )
@@ -56,13 +55,13 @@ def test_every_role_can_search_and_look_up_other_branches(
         found = client.get("/api/v1/items/", {"q": term})
         assert found.status_code == 200 and [i["sku"] for i in found.json()["results"]] == ["SKU-L"], term
     rows = client.get(f"/api/v1/items/{laptop.pk}/branch-availability/").json()
-    assert all(set(r) == {"branch_id", "branch_name", "kind", "quantity"} for r in rows)
+    assert all(set(r) == {"branch_id", "branch_name", "kind", "quantity", "max_price"} for r in rows)
     by_name = {r["branch_name"]: r["quantity"] for r in rows}
     assert by_name["Branch B"] == 7
     # 0.8.0: SA also sees warehouses; WA never their own; BA and FS branches only
     assert ("Central Warehouse" in by_name) == (role == "sa")
     assert by_name.get("Central Warehouse", 40) == 40
-    assert not (keys(rows) & set(COST_WORDS)) and "price" not in str(rows).lower()
+    assert not (keys(rows) & set(COST_WORDS)) and "min_price" not in str(rows)
 
 
 def test_the_lookup_shows_available_not_on_hand_and_follows_sales(
@@ -127,7 +126,7 @@ def test_generated_schema_matches_the_contract_for_every_b6_operation(tmp_path: 
     generated = yaml.safe_load(out.read_text(encoding="utf-8"))
     contract = yaml.safe_load(CONTRACT.read_text(encoding="utf-8"))
     gen_ops, ref_ops = b6_operations(generated), b6_operations(contract)
-    assert set(gen_ops) == set(ref_ops) and len(ref_ops) == 7  # nothing missing, nothing extra
+    assert set(gen_ops) == set(ref_ops) and len(ref_ops) == 8  # nothing missing, nothing extra
     for key, ref in ref_ops.items():
         gen = gen_ops[key]
         assert gen["operationId"] == ref["operationId"], key

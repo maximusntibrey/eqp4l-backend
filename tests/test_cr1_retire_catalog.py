@@ -11,7 +11,7 @@ import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 
-from inventory.models import Brand, Item
+from inventory.models import Item
 from tests import factories
 from tests.api import call, client_as
 from tests.test_items_api import ITEMS, png, upload
@@ -73,16 +73,11 @@ def test_items_table_has_no_key_specs_column() -> None:
     assert "key_specs" not in {f.name for f in Item._meta.get_fields()}
 
 
-@pytest.fixture
-def brand(db: None) -> Brand:
-    return Brand.objects.create(name="HP")
-
-
-def test_key_specs_is_retired_but_the_contract_shape_stays(users: dict[str, Any], brand: Brand) -> None:
+def test_key_specs_is_retired_but_the_contract_shape_stays(users: dict[str, Any]) -> None:
     """B13.4: key_specs is gone from the item, and writing it is refused (B13.20)."""
     sa = client_as(users["sa"])
     cat = factories.category("Tablet")
-    data = {"category_id": cat.pk, "brand_id": brand.pk}
+    data = {"category_id": cat.pk}
     created = call(sa, "POST", ITEMS, data)
     assert created.status_code == 201 and "key_specs" not in created.json()
     refused = call(sa, "POST", ITEMS, {**data, "key_specs": {"ram_gb": 8}})
@@ -93,7 +88,7 @@ def test_key_specs_is_retired_but_the_contract_shape_stays(users: dict[str, Any]
     assert patched.status_code == 400
 
 
-def test_a_brand_new_category_works_end_to_end(users: dict[str, Any], brand: Brand) -> None:
+def test_a_brand_new_category_works_end_to_end(users: dict[str, Any]) -> None:
     sa = client_as(users["sa"])
     made = call(sa, "POST", "/api/v1/categories/", {"internal_key": "bikes", "name": "Bikes"}).json()
     base = f"/api/v1/categories/{made['id']}/attributes/"
@@ -111,7 +106,6 @@ def test_a_brand_new_category_works_end_to_end(users: dict[str, Any], brand: Bra
         ITEMS,
         {
             "category_id": made["id"],
-            "brand_id": brand.pk,
             "dynamic_attributes": {"wheel_in": 29},
         },
     ).json()
@@ -134,12 +128,10 @@ def test_a_brand_new_category_works_end_to_end(users: dict[str, Any], brand: Bra
     assert call(sa, "POST", url, {"status": "active"}).status_code == 200
 
 
-def test_a_category_without_required_attributes_activates_with_only_an_image(
-    users: dict[str, Any], brand: Brand
-) -> None:
+def test_a_category_without_required_attributes_activates_with_only_an_image(users: dict[str, Any]) -> None:
     sa = client_as(users["sa"])
     cat = factories.category("Plain")
-    made = call(sa, "POST", ITEMS, {"category_id": cat.pk, "brand_id": brand.pk}).json()
+    made = call(sa, "POST", ITEMS, {"category_id": cat.pk}).json()
     assert call(sa, "POST", f"{ITEMS}{made['id']}/status/", {"status": "active"}).status_code == 400
     upload(sa, made["id"], png())
     assert call(sa, "POST", f"{ITEMS}{made['id']}/status/", {"status": "active"}).status_code == 200
@@ -179,7 +171,7 @@ def _csv(client: Any, text: str, location: Any, *, dry_run: bool = True) -> Any:
 
 
 def test_csv_attribute_columns_come_from_the_categories(
-    users: dict[str, Any], locations: dict[str, Any], brand: Brand
+    users: dict[str, Any], locations: dict[str, Any]
 ) -> None:
     cat = factories.category("Bikes")
     factories.attribute(cat, "wheel_in", "number")
@@ -188,8 +180,8 @@ def test_csv_attribute_columns_come_from_the_categories(
     factories.attribute(cat, "weight_kg", "decimal")
     factories.attribute(cat, "extras", "multiselect", options=["bell", "light"])
     sa = client_as(users["sa"])
-    head = "name,category,brand,opening_quantity,unit_cost,wheel_in,frame,electric,weight_kg,extras\n"
-    good = head + "Trail,Bikes,HP,2,100.00,29,M,true,13.5,bell;light\n"
+    head = "category,opening_quantity,unit_cost,wheel_in,frame,electric,weight_kg,extras\n"
+    good = head + "Bikes,2,100.00,29,M,true,13.5,bell;light\n"
     done = _csv(sa, good, locations["wh"], dry_run=False)
     assert done.status_code == 200 and done.json()["committed"] is True, done.content
     values = Item.objects.get(
@@ -205,7 +197,7 @@ def test_csv_attribute_columns_come_from_the_categories(
 
 
 def test_csv_attribute_errors_name_the_row_and_column(
-    users: dict[str, Any], locations: dict[str, Any], brand: Brand
+    users: dict[str, Any], locations: dict[str, Any]
 ) -> None:
     bikes = factories.category("Bikes")
     factories.attribute(bikes, "wheel_in", "number")
@@ -213,13 +205,13 @@ def test_csv_attribute_errors_name_the_row_and_column(
     other = factories.category("Pumps")
     factories.attribute(other, "psi", "number")
     sa = client_as(users["sa"])
-    head = "name,category,brand,opening_quantity,unit_cost,wheel_in,frame,psi\n"
+    head = "category,opening_quantity,unit_cost,wheel_in,frame,psi\n"
     text = (
         head
-        + "A,Bikes,HP,1,1.00,big,M,\n"  # not a whole number
-        + "B,Bikes,HP,1,1.00,29,XL,\n"  # not an option
-        + "C,Bikes,HP,1,1.00,29,M,30\n"  # psi is not an attribute of Bikes
-        + "D,Pumps,HP,1,1.00,,,30\n"  # fine
+        + "Bikes,1,1.00,big,M,\n"  # not a whole number
+        + "Bikes,1,1.00,29,XL,\n"  # not an option
+        + "Bikes,1,1.00,29,M,30\n"  # psi is not an attribute of Bikes
+        + "Pumps,1,1.00,,,30\n"  # fine
     )
     response = _csv(sa, text, locations["wh"])
     errors = {(e["row"], e["field"]) for e in response.json()["errors"]}
@@ -228,11 +220,11 @@ def test_csv_attribute_errors_name_the_row_and_column(
 
 
 def test_csv_header_matching_no_attribute_anywhere_is_refused(
-    users: dict[str, Any], locations: dict[str, Any], brand: Brand
+    users: dict[str, Any], locations: dict[str, Any]
 ) -> None:
     factories.category("Bikes")
     sa = client_as(users["sa"])
     for retired in ("subtype", "model_name", "grade", "made_up"):
-        text = f"name,category,brand,opening_quantity,unit_cost,{retired}\nX,Bikes,HP,1,1.00,v\n"
+        text = f"category,opening_quantity,unit_cost,{retired}\nBikes,1,1.00,v\n"
         response = _csv(sa, text, locations["wh"])
         assert response.status_code == 400 and retired in response.json()["errors"][0]["message"]

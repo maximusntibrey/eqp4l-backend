@@ -134,8 +134,8 @@ def test_login_is_refused_without_the_csrf_token_and_works_with_it(w: dict[str, 
 def test_a_wrong_csrf_token_is_refused_like_a_missing_one(w: dict[str, Any]) -> None:
     client, _token = enforcing_client("wa", w)
     response = client.post(
-        "/api/v1/brands/",
-        {"name": "Forged"},
+        "/api/v1/categories/",
+        {"internal_key": "forged", "name": "Forged"},
         format="json",
         HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
         **csrf("x" * 64),

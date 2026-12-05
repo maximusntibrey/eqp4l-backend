@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from django.db import connection
 
-from inventory.models import Brand, Item
+from inventory.models import Item
 from tests import factories
 
 INDEX = "items_dynamic_attrs_gin"
@@ -21,13 +21,11 @@ COLOURS = ["red", "blue", "green", "black", "white", "silver", "gold", "pink", "
 @pytest.fixture
 def many_items(db: None) -> dict[str, Any]:
     category = factories.category("Bulk")
-    brand = Brand.objects.create(name="Bulk brand")
     Item.objects.bulk_create(
         Item(
             sku=f"BULK-{n:05d}",
             name=f"Bulk item {n}",
             category=category,
-            brand=brand,
             dynamic_attributes={
                 "colour": COLOURS[n % len(COLOURS)] if n % RARE_EVERY else "rare",
                 "ram_gb": 4 * (1 + n % 8),
@@ -81,9 +79,8 @@ def test_filters_answer_correctly_for_every_value_kind(many_items: dict[str, Any
 
 
 def test_writes_stay_correct_with_the_index_in_place(db: None) -> None:
-    brand = Brand.objects.create(name="B")
     item = Item.objects.create(
-        sku="IDX-1", name="I", category=factories.category("Idx"), brand=brand, dynamic_attributes={"a": 1}
+        sku="IDX-1", name="I", category=factories.category("Idx"), dynamic_attributes={"a": 1}
     )
     Item.objects.filter(pk=item.pk).update(dynamic_attributes={"a": 2, "b": ["x", "y"]})
     item.refresh_from_db()

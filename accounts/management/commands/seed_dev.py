@@ -1,8 +1,8 @@
 """Idempotent local dev seed (B2.5). Refuses to run unless DEBUG is on. Re-running changes nothing.
 
 Creates: the central warehouse and 3 branches; SA-0001 plus one dev user per role (WA, BA, FS) with
-passwords from the environment (.env.example, local only); sample brands, items, prices and costs;
-opening stock written through the stock service (ledger and audit rows), batched like a CSV import.
+passwords from the environment (.env.example, local only); sample items (the brand is an attribute), prices
+and costs; opening stock written through the stock service (ledger and audit rows), batched like a CSV import.
 """
 
 import json
@@ -22,7 +22,6 @@ from accounts.services import create_user
 from branches.models import Location, LocationKind
 from inventory.models import (
     Attribute,
-    Brand,
     Category,
     ImportBatch,
     Item,
@@ -51,7 +50,7 @@ DEV_USERS = [
     ("CW", "Dev Central Warehouse", c.CENTRAL_WAREHOUSE, None),  # optional: skipped without its password
 ]
 OPTIONAL_KEYS = {"CW"}
-# Sample brands, categories (with attributes) and items live in a data file next to this command: a fresh
+# Sample categories (with attributes) and items live in a data file next to this command: a fresh
 # system has no categories (CR1, B12.2), and the dev seed makes its own.
 SEED_DATA = json.loads((Path(__file__).parent / "dev_seed_data.json").read_text(encoding="utf-8"))
 # location code -> {sku: opening quantity}
@@ -135,6 +134,8 @@ class Command(BaseCommand):
                         "options": attr.get("options", []),
                         "required": attr.get("required", False),
                         "display_order": position,
+                        "is_searchable": attr.get("is_searchable", False),
+                        "show_in_list": attr.get("show_in_list", False),
                     },
                 )
             categories[spec["name"]] = category
@@ -142,7 +143,6 @@ class Command(BaseCommand):
 
     def _catalogue(self) -> dict[str, Item]:
         categories = self._categories()
-        brands = {n: Brand.objects.get_or_create(name=n)[0] for n in SEED_DATA["brands"]}
         items: dict[str, Item] = {}
         for row in SEED_DATA["items"]:
             item, created = Item.objects.get_or_create(
@@ -150,7 +150,7 @@ class Command(BaseCommand):
                 defaults={
                     "name": row["name"],
                     "category": categories[row["category"]],
-                    "brand": brands[row["brand"]],
+                    "dynamic_attributes": {"brand": row["brand"]},  # an ordinary attribute (B14.3)
                     "status": ItemStatus.ACTIVE,
                 },
             )

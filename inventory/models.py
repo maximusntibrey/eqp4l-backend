@@ -67,14 +67,6 @@ class Attribute(models.Model):
         return f"{self.category.name}: {self.name}"
 
 
-class Brand(models.Model):
-    name = models.CharField(max_length=80, unique=True)
-    is_active = models.BooleanField(default=True)  # false = cannot be chosen for new items (OQ-20)
-
-    def __str__(self) -> str:
-        return self.name
-
-
 class ItemStatus(models.TextChoices):
     DRAFT = "draft"
     ACTIVE = "active"
@@ -87,7 +79,6 @@ class Item(models.Model):
     sku = models.CharField(max_length=40, unique=True)
     name = models.CharField(max_length=200)
     category = models.ForeignKey(Category, on_delete=models.PROTECT, related_name="items")
-    brand = models.ForeignKey(Brand, on_delete=models.PROTECT, related_name="items")
     description = models.TextField(blank=True)
     unit_of_measure = models.CharField(max_length=20, default="piece")
     status = models.CharField(max_length=20, choices=ItemStatus.choices, default=ItemStatus.DRAFT)

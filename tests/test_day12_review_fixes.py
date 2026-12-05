@@ -13,7 +13,7 @@ from django.test.utils import CaptureQueriesContext
 from audit.models import AuditEvent
 from audit.services import record_event
 from inventory import pricing
-from inventory.models import Brand, Item, ItemPrice
+from inventory.models import Item, ItemPrice
 from tests import factories
 from tests.api import call, client_as
 from tests.test_items_api import ITEMS, make_item
@@ -58,14 +58,9 @@ def test_0010_stops_naming_categories_that_differ_only_in_letter_case(before_001
 # ---- FIX-3: the base price is read under the row lock ----------------------------------------------------
 
 
-@pytest.fixture
-def brand(db: None) -> Brand:
-    return Brand.objects.create(name="HP")
-
-
 @pytest.mark.django_db
-def test_resolve_base_range_reads_the_stored_price_with_select_for_update(brand: Brand) -> None:
-    item = Item.objects.create(sku="SKU-LK", name="Lock", category=_category(), brand=brand)
+def test_resolve_base_range_reads_the_stored_price_with_select_for_update() -> None:
+    item = Item.objects.create(sku="SKU-LK", name="Lock", category=_category())
     ItemPrice.objects.create(item=item, min_price="100.00", max_price="200.00")
     with transaction.atomic(), CaptureQueriesContext(connection) as queries:
         pricing.resolve_base_range({"max_price": Decimal("150.00")}, item)
@@ -78,9 +73,9 @@ def _category() -> Any:
 
 
 @pytest.mark.django_db
-def test_patch_with_only_max_below_the_stored_min_is_refused(users: dict[str, Any], brand: Brand) -> None:
+def test_patch_with_only_max_below_the_stored_min_is_refused(users: dict[str, Any]) -> None:
     wa = client_as(users["wa"])
-    item = make_item(wa, brand, min_price="100.00", max_price="200.00")
+    item = make_item(wa, min_price="100.00", max_price="200.00")
     response = call(wa, "PATCH", f"{ITEMS}{item['id']}/", {"max_price": "99.99"})
     assert response.status_code == 400
     assert response.json()["errors"][0]["field"] == "min_price"
@@ -93,10 +88,10 @@ def test_patch_with_only_max_below_the_stored_min_is_refused(users: dict[str, An
 
 @pytest.mark.django_db
 def test_super_admin_price_override_at_a_branch_is_visible_to_that_branch_admin_only(
-    make_user: Any, users: dict[str, Any], locations: dict[str, Any], brand: Brand
+    make_user: Any, users: dict[str, Any], locations: dict[str, Any]
 ) -> None:
     """OQ-53 (owner, 2026-12-01): an SA price change at a branch IS visible to that branch's BA."""
-    item = Item.objects.create(sku="SKU-OQ53", name="Pin", category=_category(), brand=brand, status="active")
+    item = Item.objects.create(sku="SKU-OQ53", name="Pin", category=_category(), status="active")
     ItemPrice.objects.create(item=item, min_price="80.00", max_price="100.00")
     pricing.set_branch_overrides(None, users["sa"], item.pk, [locations["a"].pk], None, None, "Local market")
     event = AuditEvent.objects.get(action="price_override_set")

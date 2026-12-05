@@ -17,7 +17,7 @@ from config.errors import ApiError
 from customers.models import Customer
 from customers.phone import InvalidPhone, normalise_phone
 from customers.services import update_customer
-from inventory.models import Brand, Item, ItemPrice
+from inventory.models import Item, ItemPrice
 from sales.models import Sale
 from tests import factories
 from tests.api import call, client_as
@@ -33,7 +33,6 @@ def item(locations: dict[str, Any]) -> Item:
         sku="SKU-C",
         name="Customer item",
         category=factories.category("Laptop"),
-        brand=Brand.objects.create(name="HP"),
         status="active",
     )
     ItemPrice.objects.create(item=row, min_price=Decimal("10.00"), max_price=Decimal("10.00"))

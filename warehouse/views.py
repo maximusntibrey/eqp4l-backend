@@ -8,7 +8,7 @@ from typing import Any, cast
 
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, extend_schema_field
 from rest_framework import generics, serializers
 from rest_framework.permissions import BasePermission
 from rest_framework.request import Request
@@ -19,11 +19,14 @@ from accounts.models import User
 from accounts.serializers import ErrorSerializer
 from branches.models import LocationKind
 from config.idempotency import idempotent, operation_id_for
+from inventory.models import Item
+from inventory.serializers import ListColumnSerializer, list_columns
 from inventory.services import money
+from inventory.views import ATTRIBUTE_FILTER
 from roles import constants as c
 from roles.permissions import action_permissions, has_action
 from roles.services import active_role
-from warehouse import services
+from warehouse import services, summary
 from warehouse.models import (
     AdjustmentReason,
     GoodsReceipt,
@@ -276,3 +279,68 @@ class AdjustmentDetailView(APIView):
     def get(self, request: Request, id: int) -> Response:
         row = get_object_or_404(_adjustments(cast(User, request.user)), pk=id)  # out of scope is 404
         return Response(AdjustmentSerializer(row).data)
+
+
+# ---- the warehouse summary per item (B13.14; matrix M6) ---------------------------------------------
+
+
+class SummaryAssignmentSerializer(serializers.Serializer[object]):
+    branch_id = serializers.IntegerField()
+    branch_name = serializers.CharField()
+    quantity = serializers.IntegerField(help_text="On hand at the branch.")
+    available = serializers.IntegerField(help_text="On hand minus reserved at the branch.")
+    in_transit = serializers.IntegerField(help_text="Open dispatch lines from the warehouse to the branch.")
+
+
+class WarehouseSummaryRowSerializer(serializers.Serializer[object]):
+    item_id = serializers.IntegerField()
+    sku = serializers.CharField()
+    name = serializers.CharField()
+    category_id = serializers.IntegerField()
+    status = serializers.CharField()
+    total = serializers.IntegerField(allow_null=True)
+    unassigned = serializers.IntegerField(allow_null=True)
+    in_transit = serializers.IntegerField()
+    on_hold = serializers.IntegerField(allow_null=True)
+    assigned = serializers.IntegerField()
+    assignments = SummaryAssignmentSerializer(many=True)
+    low_stock = serializers.BooleanField()
+    zero_stock = serializers.BooleanField()
+    list_columns = serializers.SerializerMethodField()
+
+    @extend_schema_field(ListColumnSerializer(many=True))
+    def get_list_columns(self, row: dict[str, Any]) -> list[dict[str, Any]]:
+        return list_columns(row["item"], self.context)
+
+
+class WarehouseSummaryQuerySerializer(serializers.Serializer[object]):
+    q = serializers.CharField(required=False, allow_blank=True)
+    category_id = serializers.IntegerField(required=False, min_value=1)
+    status = serializers.ChoiceField(choices=["draft", "active"], required=False)
+    flag = serializers.ChoiceField(choices=["low", "zero"], required=False)
+    warehouse_id = serializers.IntegerField(required=False, min_value=1)
+
+
+class WarehouseSummaryView(generics.GenericAPIView[Item]):
+    """GET /warehouse/summary/: one row per item with total, unassigned, in transit and assigned (M6)."""
+
+    filter_backends = ()
+    serializer_class = WarehouseSummaryRowSerializer  # type: ignore[assignment]
+    permission_classes = action_permissions("warehouse.view")  # SA, WA, central; BA own branch; FS 403
+
+    @extend_schema(
+        operation_id="warehouseSummary",
+        tags=["warehouse"],
+        parameters=[WarehouseSummaryQuerySerializer, ATTRIBUTE_FILTER],
+        responses={200: WarehouseSummaryRowSerializer(many=True), 400: ERROR, 401: ERROR, 403: ERROR},
+    )
+    def get(self, request: Request) -> Response:
+        query = WarehouseSummaryQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        qs, scope = summary.summary_queryset(request, query.validated_data, request.query_params)
+        page = self.paginate_queryset(qs)
+        rows = summary.rows_for(list(page or []), scope)
+        context = {**self.get_serializer_context()}
+        return self.get_paginated_response(
+            WarehouseSummaryRowSerializer(rows, many=True, context=context).data
+        )

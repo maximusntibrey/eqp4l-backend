@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from inventory.models import Brand, Item, ItemPrice
+from inventory.models import Item, ItemPrice
 from roles.models import UserPermission
 from roles.permissions import effective_actions, has_action
 from tests import factories
@@ -25,7 +25,6 @@ def item(db: None) -> Item:
         sku="SKU-ENF",
         name="Enforcement item",
         category=factories.category("Laptop"),
-        brand=Brand.objects.create(name="HP"),
         status="active",
     )
     ItemPrice.objects.create(item=row, min_price=Decimal("90.00"), max_price=Decimal("100.00"))
@@ -41,7 +40,6 @@ CW_FORBIDDEN: list[tuple[str, str, Any]] = [
     ("GET", "/api/v1/dashboard/", None),  # no dashboard
     ("POST", "/api/v1/items/", {"category_id": 1}),  # no item administration
     ("POST", "/api/v1/categories/", {"name": "X", "internal_key": "x"}),  # no category administration
-    ("POST", "/api/v1/brands/", {"name": "Brand"}),
     ("POST", "/api/v1/item-imports/", None),  # no CSV import
     ("GET", "/api/v1/shortfalls/", None),  # no shortfall resolution
     ("POST", "/api/v1/shortfalls/1/resolve/", {"resolution": "confirm_loss", "quantity": 1, "note": "x"}),

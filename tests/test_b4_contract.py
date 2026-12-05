@@ -1,4 +1,4 @@
-"""The generated schema against the published contract for the Day 4 operations (items, brands, stock)."""
+"""The generated schema against the published contract for the Day 4 operations (items, stock)."""
 
 from pathlib import Path
 from typing import Any
@@ -9,7 +9,6 @@ from django.core.management import call_command
 from tests.test_b3_matrix import CONTRACT, METHODS, props, query_names
 
 B4_PREFIXES = (
-    "/api/v1/brands/",
     "/api/v1/items/",
     "/api/v1/costed-items/",
     "/api/v1/stock/",

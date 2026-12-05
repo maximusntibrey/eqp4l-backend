@@ -11,7 +11,7 @@ from django.db import IntegrityError, connection
 from audit.models import AuditEvent
 from config.errors import ApiError
 from inventory import category_services as svc
-from inventory.models import Attribute, AttributeDataType, Brand, Category, Item
+from inventory.models import Attribute, AttributeDataType, Category, Item
 from tests import factories
 from tests.api import call, client_as
 from tests.test_items_api import ITEMS
@@ -21,11 +21,10 @@ ALLOWED = ("sa", "wa")
 REFUSED = ("ba", "fs")
 
 
-def body(brand: Brand, **over: Any) -> dict[str, Any]:
+def body(**over: Any) -> dict[str, Any]:
     """An item in the plain "Laptop" category: it has only the attributes a test adds itself."""
     data: dict[str, Any] = {
         "category_id": factories.category("Laptop").pk,
-        "brand_id": brand.pk,
     }
     data.update(over)
     return data
@@ -38,11 +37,6 @@ def attrs_url(category: Category, tail: str = "") -> str:
 @pytest.fixture
 def laptop(db: None) -> Category:
     return factories.category("Laptop")
-
-
-@pytest.fixture
-def brand(db: None) -> Brand:
-    return Brand.objects.create(name="HP")
 
 
 def add(category: Category, key: str, kind: str, **over: Any) -> Attribute:
@@ -353,14 +347,12 @@ def schema(category: Category) -> None:
     add(category, "ports", "multiselect", options=["USB-A", "USB-C", "HDMI"])
 
 
-def create_item(client: Any, brand: Brand, attributes: Any, **over: Any) -> Any:
-    return call(client, "POST", ITEMS, body(brand, dynamic_attributes=attributes, **over))
+def create_item(client: Any, attributes: Any, **over: Any) -> Any:
+    return call(client, "POST", ITEMS, body(dynamic_attributes=attributes, **over))
 
 
 @pytest.mark.parametrize("role", ALLOWED)
-def test_valid_values_are_stored_and_returned(
-    users: dict[str, Any], laptop: Category, brand: Brand, role: str
-) -> None:
+def test_valid_values_are_stored_and_returned(users: dict[str, Any], laptop: Category, role: str) -> None:
     schema(laptop)
     values = {
         "label": " Office ",
@@ -370,7 +362,7 @@ def test_valid_values_are_stored_and_returned(
         "storage": "SSD",
         "ports": ["USB-C", "HDMI"],
     }
-    response = create_item(client_as(users[role]), brand, values)
+    response = create_item(client_as(users[role]), values)
     assert response.status_code == 201, response.content
     stored = response.json()["dynamic_attributes"]
     assert stored == {**values, "label": "Office", "weight": "1.85"}
@@ -401,10 +393,10 @@ def test_valid_values_are_stored_and_returned(
     ],
 )
 def test_bad_attribute_values_get_the_standard_error(
-    users: dict[str, Any], laptop: Category, brand: Brand, attributes: dict[str, Any], field: str
+    users: dict[str, Any], laptop: Category, attributes: dict[str, Any], field: str
 ) -> None:
     schema(laptop)
-    response = create_item(client_as(users["sa"]), brand, attributes)
+    response = create_item(client_as(users["sa"]), attributes)
     assert response.status_code == 400, response.content
     assert response.json()["code"] == "validation_error"
     assert field in [e["field"] for e in response.json()["errors"]]
@@ -412,25 +404,25 @@ def test_bad_attribute_values_get_the_standard_error(
 
 
 def test_attributes_must_be_an_object_and_empty_values_are_dropped(
-    users: dict[str, Any], laptop: Category, brand: Brand
+    users: dict[str, Any], laptop: Category
 ) -> None:
     schema(laptop)
     sa = client_as(users["sa"])
-    assert create_item(sa, brand, ["label"]).status_code == 400
-    ok = create_item(sa, brand, {"label": "", "cores": None, "ports": [], "backlit": True})
+    assert create_item(sa, ["label"]).status_code == 400
+    ok = create_item(sa, {"label": "", "cores": None, "ports": [], "backlit": True})
     assert ok.status_code == 201 and ok.json()["dynamic_attributes"] == {"backlit": True}
 
 
 def test_a_deactivated_attribute_cannot_be_set_but_its_stored_value_survives(
-    users: dict[str, Any], laptop: Category, brand: Brand
+    users: dict[str, Any], laptop: Category
 ) -> None:
     schema(laptop)
     sa = client_as(users["sa"])
-    item = create_item(sa, brand, {"label": "Old", "cores": 4}).json()
+    item = create_item(sa, {"label": "Old", "cores": 4}).json()
     Attribute.objects.filter(category=laptop, internal_key="label").update(is_active=False)
     url = f"{ITEMS}{item['id']}/"
     assert call(sa, "PATCH", url, {"dynamic_attributes": {"label": "New"}}).status_code == 400
-    assert create_item(sa, brand, {"label": "Fresh"}).status_code == 400
+    assert create_item(sa, {"label": "Fresh"}).status_code == 400
     kept = call(sa, "PATCH", url, {"dynamic_attributes": {"label": "Old", "cores": 6}})
     assert kept.status_code == 200 and kept.json()["dynamic_attributes"] == {"label": "Old", "cores": 6}
     assert call(sa, "PATCH", url, {"min_price": "1.00", "max_price": "2.00"}).json()[
@@ -442,12 +434,12 @@ def test_a_deactivated_attribute_cannot_be_set_but_its_stored_value_survives(
 
 
 def test_inactive_category_cannot_be_chosen_for_a_new_item_but_existing_items_keep_it(
-    users: dict[str, Any], laptop: Category, brand: Brand
+    users: dict[str, Any], laptop: Category
 ) -> None:
     sa = client_as(users["sa"])
-    item = call(sa, "POST", ITEMS, body(brand)).json()
+    item = call(sa, "POST", ITEMS, body()).json()
     Category.objects.filter(pk=laptop.pk).update(is_active=False)
-    refused = call(sa, "POST", ITEMS, body(brand))
+    refused = call(sa, "POST", ITEMS, body())
     assert refused.status_code == 400 and refused.json()["errors"][0]["field"] == "category_id"
     assert (
         call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"min_price": "1.00", "max_price": "2.00"}).status_code
@@ -459,14 +451,12 @@ def test_inactive_category_cannot_be_chosen_for_a_new_item_but_existing_items_ke
     assert moved.status_code == 400
 
 
-def test_changing_category_drops_values_of_the_old_schema(
-    users: dict[str, Any], laptop: Category, brand: Brand
-) -> None:
+def test_changing_category_drops_values_of_the_old_schema(users: dict[str, Any], laptop: Category) -> None:
     schema(laptop)
     other = factories.category("Accessory")
     add(other, "colour", "text")
     sa = client_as(users["sa"])
-    item = create_item(sa, brand, {"label": "X"}).json()
+    item = create_item(sa, {"label": "X"}).json()
     moved = call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"category_id": other.pk})
     assert moved.status_code == 200 and moved.json()["dynamic_attributes"] == {}
     bad = call(
@@ -478,13 +468,11 @@ def test_changing_category_drops_values_of_the_old_schema(
     assert bad.status_code == 400
 
 
-def test_required_attributes_block_activation_only(
-    users: dict[str, Any], laptop: Category, brand: Brand
-) -> None:
+def test_required_attributes_block_activation_only(users: dict[str, Any], laptop: Category) -> None:
     add(laptop, "label", "text", required=True)
     add(laptop, "colour", "text", required=True, is_active=False)  # inactive: never required
     sa = client_as(users["sa"])
-    item = create_item(sa, brand, {})
+    item = create_item(sa, {})
     assert item.status_code == 201  # a draft may be incomplete
     Item.objects.filter(pk=item.json()["id"]).update(image="items/x.png")
     url = f"{ITEMS}{item.json()['id']}/status/"
@@ -497,12 +485,10 @@ def test_required_attributes_block_activation_only(
     assert call(sa, "POST", url, {"status": "active"}).status_code == 200
 
 
-def test_item_edit_audit_records_the_attribute_values(
-    users: dict[str, Any], laptop: Category, brand: Brand
-) -> None:
+def test_item_edit_audit_records_the_attribute_values(users: dict[str, Any], laptop: Category) -> None:
     schema(laptop)
     sa = client_as(users["sa"])
-    item = create_item(sa, brand, {"cores": 4}).json()
+    item = create_item(sa, {"cores": 4}).json()
     call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"dynamic_attributes": {"cores": 8}})
     event = AuditEvent.objects.get(action="item_updated", target_ref=item["sku"])
     assert event.before_values["dynamic_attributes"] == {"cores": 4}  # type: ignore[index]

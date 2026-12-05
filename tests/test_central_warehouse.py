@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from branches.models import Location
-from inventory.models import Brand, Item, ItemPrice, StockBalance
+from inventory.models import Item, ItemPrice, StockBalance
 from roles.models import Role, UserRole
 from tests import factories
 from tests.api import call, client_as
@@ -32,7 +32,6 @@ def item(db: None) -> Item:
         sku="SKU-CW",
         name="CW item",
         category=factories.category("Laptop"),
-        brand=Brand.objects.create(name="HP"),
         status="active",
     )
     ItemPrice.objects.create(item=row, min_price=Decimal("3500.00"), max_price=Decimal("3500.00"))
@@ -148,14 +147,14 @@ def test_wa_sees_other_warehouses_as_name_kind_and_quantity_only(
     users: dict[str, Any], locations: dict[str, Any], item: Item, world: dict[str, Any]
 ) -> None:
     rows = call(client_as(users["wa"]), "GET", f"/api/v1/items/{item.pk}/branch-availability/").json()
-    assert all(set(r) == {"branch_id", "branch_name", "kind", "quantity"} for r in rows)
+    assert all(set(r) == {"branch_id", "branch_name", "kind", "quantity", "max_price"} for r in rows)
     by_id = {r["branch_id"]: r for r in rows}
     assert locations["wh"].pk not in by_id  # their own warehouse is in /stock/, not in the lookup
     other = by_id[locations["wh2"].pk]
     assert other["kind"] == "warehouse" and other["branch_name"] == "Second Warehouse"
     assert other["quantity"] == 2  # 3 received, 1 reserved by the dispatch: available only
     assert by_id[locations["a"].pk]["kind"] == "branch" and by_id[locations["a"].pk]["quantity"] == 5
-    assert not has_cost(rows) and "price" not in str(rows).lower()
+    assert not has_cost(rows) and "min_price" not in str(rows).lower()
 
 
 # ---- Central warehouse: every warehouse, no branch ---------------------------------------------
@@ -219,7 +218,6 @@ WRITES: list[tuple[str, str, Any]] = [
     ("POST", "/api/v1/dispatches/1/receive/", {"decision": "reject", "reason": "no"}),
     ("POST", "/api/v1/items/", {"name": "x"}),
     ("PATCH", "/api/v1/items/1/", {"name": "x"}),
-    ("POST", "/api/v1/brands/", {"name": "x"}),
     ("POST", "/api/v1/branches/", {"name": "x", "code": "X", "branch_type": "branch"}),
     ("POST", "/api/v1/users/", {"full_name": "x", "roles": ["front_staff"]}),
     ("POST", "/api/v1/sales/", {"lines": []}),

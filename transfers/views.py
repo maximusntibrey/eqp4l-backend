@@ -229,12 +229,133 @@ class DispatchListCreateView(generics.GenericAPIView[Dispatch]):
         return idempotent(request, work)
 
 
-class AssignmentCreateView(APIView):
-    """POST /assignments/: assign warehouse stock to several branches in one atomic action (B13.10; M9)."""
+ASSIGNMENT_STATUSES = {
+    "pending": [DispatchStatus.IN_TRANSIT],
+    "approved": [DispatchStatus.COMPLETED, DispatchStatus.PARTIALLY_RECEIVED],
+    "rejected": [DispatchStatus.REJECTED],
+}
 
-    permission_classes = action_permissions(
-        "dispatches.create"
-    )  # SA, WA (own warehouse), central; BA, FS 403
+
+class AssignmentLineSerializer(serializers.ModelSerializer[DispatchLine]):
+    sku = serializers.CharField(source="item.sku")
+    item_name = serializers.CharField(source="item.name")
+    quantity = serializers.IntegerField(source="qty_sent")
+    quantity_accepted = serializers.IntegerField(source="qty_accepted", allow_null=True)
+    quantity_rejected = serializers.IntegerField(source="qty_rejected", allow_null=True)
+
+    class Meta:
+        model = DispatchLine
+        fields = ["id", "item_id", "sku", "item_name", "quantity", "quantity_accepted", "quantity_rejected"]
+
+
+class AssignmentSerializer(serializers.ModelSerializer[Dispatch]):
+    """One assignment of warehouse stock to a branch (B14.8, CR7): a dispatch from a warehouse to a branch,
+    with its status in the assignment words (pending, approved, rejected), quantities, who assigned, who
+    decided and why. A rejection shows as returned to the warehouse's unassigned stock."""
+
+    status = serializers.SerializerMethodField()
+    partial = serializers.SerializerMethodField()  # type: ignore[assignment]
+    warehouse = BranchSerializer(source="origin_location")
+    branch = BranchSerializer(source="destination_location")
+    lines = AssignmentLineSerializer(many=True)
+    assigned_by = serializers.CharField(source="dispatched_by.login_id")
+    assigned_at = serializers.DateTimeField(source="dispatched_at")
+    decided_by = serializers.SerializerMethodField()
+    decided_at = serializers.DateTimeField(source="received_at", allow_null=True)
+    decision_note = serializers.SerializerMethodField()
+    returned_to_unassigned = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Dispatch
+        fields = [
+            "id",
+            "reference",
+            "status",
+            "partial",
+            "warehouse",
+            "branch",
+            "lines",
+            "assigned_by",
+            "assigned_at",
+            "decided_by",
+            "decided_at",
+            "decision_note",
+            "returned_to_unassigned",
+        ]
+
+    def get_status(self, obj: Dispatch) -> str:
+        return next(name for name, states in ASSIGNMENT_STATUSES.items() if obj.status in states)
+
+    def get_partial(self, obj: Dispatch) -> bool:
+        return obj.status == DispatchStatus.PARTIALLY_RECEIVED
+
+    def get_decided_by(self, obj: Dispatch) -> str | None:
+        return obj.received_by.login_id if obj.received_by else None
+
+    def get_decision_note(self, obj: Dispatch) -> str | None:
+        return obj.receive_note or None
+
+    def get_returned_to_unassigned(self, obj: Dispatch) -> bool:
+        return obj.returned_at is not None
+
+
+class AssignmentQuerySerializer(serializers.Serializer[object]):
+    status = serializers.ChoiceField(choices=list(ASSIGNMENT_STATUSES), required=False)
+    branch_id = serializers.IntegerField(min_value=1, required=False)
+    warehouse_id = serializers.IntegerField(min_value=1, required=False)
+
+
+def scoped_assignments(request: Request) -> QuerySet[Dispatch]:
+    """Assignments the caller may read (M6): SA every one, a Warehouse Admin those of the own warehouse, the
+    central warehouse user those of every warehouse, a Branch Admin only those to the own branch."""
+    qs = services.dispatch_queryset().filter(
+        origin_location__kind=LocationKind.WAREHOUSE, destination_location__kind=LocationKind.BRANCH
+    )
+    user = cast(User, request.user)
+    role = active_role(user)
+    if role == c.WAREHOUSE_ADMIN:
+        return qs.filter(origin_location_id=user.permanent_location_id)
+    if role == c.BRANCH_ADMIN:
+        return qs.filter(destination_location_id=visible_location(request, None))
+    return qs
+
+
+class AssignmentListCreateView(generics.GenericAPIView[Dispatch]):
+    """GET lists assignments (SA, WA, central warehouse, and the Branch Admin's incoming ones); POST assigns
+    warehouse stock to several branches in one atomic action (B13.10; M9)."""
+
+    filter_backends = ()
+    serializer_class = AssignmentSerializer
+
+    def get_permissions(self) -> list[BasePermission]:
+        action = "warehouse.view" if self.request.method == "GET" else "dispatches.create"
+        return [p() for p in action_permissions(action)]  # POST: SA, WA (own warehouse), central; BA, FS 403
+
+    @extend_schema(
+        operation_id="assignmentsList",
+        tags=["dispatches"],
+        parameters=[AssignmentQuerySerializer],
+        responses={200: AssignmentSerializer(many=True), 400: ERROR, 401: ERROR, 403: ERROR},
+    )
+    def get(self, request: Request) -> Response:
+        query = AssignmentQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        params = query.validated_data
+        qs = scoped_assignments(request).order_by("-id")
+        role = active_role(cast(User, request.user))
+        if "branch_id" in params:
+            if role == c.BRANCH_ADMIN:
+                visible_location(request, params["branch_id"])  # another branch is 403 wrong_branch
+            qs = qs.filter(destination_location_id=params["branch_id"])
+        if "warehouse_id" in params:
+            own_warehouse = cast(User, request.user).permanent_location_id
+            if role == c.WAREHOUSE_ADMIN and params["warehouse_id"] != own_warehouse:
+                raise ApiError(403, "wrong_branch", "You can only see your own warehouse's assignments.")
+            qs = qs.filter(origin_location_id=params["warehouse_id"])
+        if "status" in params:
+            qs = qs.filter(status__in=ASSIGNMENT_STATUSES[params["status"]])
+        page = self.paginate_queryset(qs)
+        return self.get_paginated_response(self.get_serializer(page, many=True).data)
 
     @extend_schema(
         operation_id="assignmentsCreate",

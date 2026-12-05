@@ -16,7 +16,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from audit.models import AuditEvent
-from inventory.models import Brand, Item, StockBalance
+from inventory.models import Item, StockBalance
 from stock_ledger.models import Bucket, MovementType, StockMovement
 from tests import factories
 from tests.api import call, client_as
@@ -37,12 +37,9 @@ def resolve_url(line_id: int) -> str:
 
 @pytest.fixture
 def items(locations: dict[str, Any]) -> dict[str, Item]:
-    brand = Brand.objects.create(name="HP")
     cat = factories.category("Laptop")
     return {
-        k: Item.objects.create(
-            sku=f"SKU-{k.upper()}", name=f"Item {k}", category=cat, brand=brand, status="active"
-        )
+        k: Item.objects.create(sku=f"SKU-{k.upper()}", name=f"Item {k}", category=cat, status="active")
         for k in ("x", "y")
     }
 
@@ -477,3 +474,28 @@ def test_fix49_a_shortfall_at_a_deactivated_location_can_still_be_resolved(
     assert resolve(ba, short["x"], "return_to_sender", 2).status_code == 200
     assert resolve(sa, short["x"], "record_damage", 2).status_code == 200
     assert bal(locations["wh"], items["x"]) == (12, 0, 0) and bal(locations["a"], items["x"])[2] == 2
+
+
+# ---------- B14.4 (CR3, owner decision 2026-12-04): short receipts stay manual ----------
+
+
+def test_b14_4_a_short_receipt_stays_reserved_and_flagged_with_no_auto_return(
+    users: dict[str, Any], locations: Any, items: dict[str, Item], short: Any
+) -> None:
+    assert bal(locations["wh"], items["x"]) == (14, 4, 0)  # the 4 short units stay reserved at the sender
+    assert not DispatchResolution.objects.exists()
+    assert not StockMovement.objects.filter(
+        movement_type__in=[
+            MovementType.RESOLUTION_RETURN,
+            MovementType.RESOLUTION_LOSS,
+            MovementType.RESOLUTION_DAMAGE,
+        ]
+    ).exists()
+    detail = call(client_as(users["wa"]), "GET", f"{TRF}{short['dispatch']['id']}/").json()
+    assert detail["has_open_discrepancy"]
+    rows = call(client_as(users["wa"]), "GET", LIST).json()["results"]
+    assert any(r["status"] == "open" and r["remaining"] == 4 for r in rows)
+    # the manual actions remain the only way out, and still work
+    done = resolve(client_as(users["sa"]), short["x"], "return_to_sender", 4, "found")
+    assert done.status_code == 200 and done.json()["status"] == "resolved"
+    assert bal(locations["wh"], items["x"]) == (14, 0, 0)

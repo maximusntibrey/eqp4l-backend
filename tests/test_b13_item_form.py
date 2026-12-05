@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from audit.models import AuditEvent
-from inventory.models import Brand, Category, Item, ItemPrice
+from inventory.models import Category, Item, ItemPrice
 from tests import factories
 from tests.api import call, client_as
 from tests.test_b6_sales import stock
@@ -54,9 +54,7 @@ def test_an_item_saves_with_only_a_category_attributes_and_a_price(
     assert body["status"] == "draft" and body["sku"].startswith("SKU-")
     assert (body["min_price"], body["max_price"], body["needs_minimum"]) == ("900.00", "1100.00", False)
     assert body["dynamic_attributes"] == {"model": "Galaxy S23", "storage_gb": 128}
-    assert (
-        Brand.objects.get(pk=body["brand_id"]).name == "Unbranded"
-    )  # the placeholder until the brand goes (B14.3)
+    assert "brand_id" not in body and "brand_name" not in body  # a brand is an ordinary attribute (B14.3)
 
 
 def test_an_item_needs_only_a_category(users: dict[str, Any], phone: Category) -> None:
@@ -66,7 +64,8 @@ def test_an_item_needs_only_a_category(users: dict[str, Any], phone: Category) -
 
 
 @pytest.mark.parametrize(
-    "field", ["name", "description", "show_on_website", "search_keywords", "key_specs", "selling_price"]
+    "field",
+    ["name", "description", "show_on_website", "search_keywords", "key_specs", "selling_price", "brand_id"],
 )
 def test_a_retired_field_is_refused_naming_it_on_create_and_on_edit(
     field: str, users: dict[str, Any], phone: Category
@@ -81,10 +80,12 @@ def test_a_retired_field_is_refused_naming_it_on_create_and_on_edit(
     assert again.status_code == 400 and again.json()["errors"][0]["field"] == field
 
 
-def test_a_brand_can_still_be_chosen_until_it_is_removed(users: dict[str, Any], phone: Category) -> None:
-    brand = Brand.objects.create(name="Samsung")
-    made = create(client_as(users["wa"]), phone, {"model": "A"}, brand_id=brand.pk)
-    assert made.status_code == 201 and made.json()["brand_id"] == brand.pk
+def test_a_brand_is_an_ordinary_attribute(users: dict[str, Any], phone: Category) -> None:
+    factories.attribute(phone, "brand", "text", is_searchable=True)
+    made = create(client_as(users["wa"]), phone, {"model": "A", "brand": "Samsung"})
+    assert made.status_code == 201 and made.json()["dynamic_attributes"]["brand"] == "Samsung"
+    without = create(client_as(users["wa"]), phone, {"model": "B"})  # creatable without a brand
+    assert without.status_code == 201
 
 
 @pytest.mark.parametrize("key", ["ba", "fs", "cw"])

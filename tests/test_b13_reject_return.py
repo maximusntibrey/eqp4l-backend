@@ -13,7 +13,7 @@ import pytest
 from django.db import connection
 
 from audit.models import AuditEvent
-from inventory.models import Brand, Item, StockBalance
+from inventory.models import Item, StockBalance
 from notifications.models import Notification
 from stock_ledger.models import MovementType, StockMovement
 from tests import factories
@@ -31,7 +31,6 @@ def item(db: None) -> Item:
         sku="SKU-RJ",
         name="Reject item",
         category=factories.category("Laptop"),
-        brand=Brand.objects.create(name="HP"),
         status="active",
     )
 

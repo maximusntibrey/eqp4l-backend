@@ -19,7 +19,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from PIL import Image
 from rest_framework.test import APIClient
 
-from inventory.models import Attribute, BranchPrice, Brand, Category, Item, ItemPrice, ItemStatus
+from inventory.models import Attribute, BranchPrice, Category, Item, ItemPrice, ItemStatus
 from tests import factories
 from tests.api import client_as
 from tests.test_b6_sales import stock
@@ -46,8 +46,8 @@ def png() -> SimpleUploadedFile:
 
 
 def csv_upload(w: dict[str, Any]) -> dict[str, Any]:
-    header = "sku,name,category,brand,opening_quantity,unit_cost"
-    text = f"{header}\n,Matrix Laptop,Laptop,HP,3,100.00\n"
+    header = "sku,category,opening_quantity,unit_cost"
+    text = f"{header}\n,Laptop,3,100.00\n"
     return {"file": SimpleUploadedFile("s.csv", text.encode()), "dry_run": "true", "location_id": w["wh"].pk}
 
 
@@ -230,16 +230,10 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
             "json",
         ),
     ),
-    ("GET", "/api/v1/brands/"): (EVERYONE, lambda w, r: ("/api/v1/brands/", None, "json")),
-    ("POST", "/api/v1/brands/"): ({SA, WA}, lambda w, r: ("/api/v1/brands/", {"name": "Acer"}, "json")),
-    ("PATCH", "/api/v1/brands/{id}/"): (
-        {SA, WA},
-        lambda w, r: (f"/api/v1/brands/{w['brand'].pk}/", {"name": "HP Inc"}, "json"),
-    ),
     ("GET", "/api/v1/items/"): (EVERYONE, lambda w, r: ("/api/v1/items/", None, "json")),
     ("POST", "/api/v1/items/"): (
         {SA, WA},
-        lambda w, r: ("/api/v1/items/", item_body(w["brand"]), "json"),
+        lambda w, r: ("/api/v1/items/", item_body(), "json"),
     ),
     # B13.10, B13.11, B13.12: assignments, adjustments and transfers (matrix M8, M9, M10)
     ("POST", "/api/v1/assignments/"): (
@@ -422,10 +416,66 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         {SA, BA},
         lambda w, r: (f"/api/v1/sales/{w['sale']}/cancel/", {"reason": "Customer changed mind"}, "json"),
     ),
+    ("GET", "/api/v1/sales/{id}/receipts/"): (  # B14.11
+        {SA, BA, FS},
+        lambda w, r: (f"/api/v1/sales/{w['sale']}/receipts/", None, "json"),
+    ),
+    # contract 0.11.0: receipt PDF (B14.13) and the two reports (B14.15, B14.16)
+    ("GET", "/api/v1/receipts/{number}/pdf/"): (
+        {SA, BA, FS},
+        lambda w, r: (f"/api/v1/receipts/{w['receipt']}/pdf/", None, "json"),
+    ),
+    ("GET", "/api/v1/reports/sales/"): (
+        {SA, BA},
+        lambda w, r: ("/api/v1/reports/sales/", {"date_from": "2026-01-01", "date_to": "2026-12-31"}, "json"),
+    ),
+    ("GET", "/api/v1/reports/stock/"): (
+        {SA, WA, BA, CW},
+        lambda w, r: ("/api/v1/reports/stock/", {"date_from": "2026-01-01", "date_to": "2026-12-31"}, "json"),
+    ),
+    # B14.x additions published in contract 0.10.0
+    ("GET", "/api/v1/assignments/"): ({SA, WA, BA, CW}, lambda w, r: ("/api/v1/assignments/", None, "json")),
+    ("GET", "/api/v1/warehouse/summary/"): (
+        {SA, WA, BA, CW},
+        lambda w, r: ("/api/v1/warehouse/summary/", None, "json"),
+    ),
+    ("GET", "/api/v1/stock/branch-reconciliation/"): (
+        {SA, WA, BA, CW},
+        lambda w, r: ("/api/v1/stock/branch-reconciliation/", None, "json"),
+    ),
+    ("POST", "/api/v1/items/bulk-minimum/"): (
+        {SA, WA},
+        lambda w, r: (
+            "/api/v1/items/bulk-minimum/",
+            {"lines": [{"item_id": w["item"].pk, "min_price": "1.00"}], "reason": "Matrix"},
+            "json",
+        ),
+    ),
+    ("GET", "/api/v1/items/missing-minimum/"): (
+        {SA, WA},
+        lambda w, r: ("/api/v1/items/missing-minimum/", None, "json"),
+    ),
+    ("GET", "/api/v1/public/items/"): (EVERYONE, lambda w, r: ("/api/v1/public/items/", None, "json")),
     ("GET", "/api/v1/costed-sales/"): ({SA}, lambda w, r: ("/api/v1/costed-sales/", None, "json")),
     ("GET", "/api/v1/costed-sales/{id}/"): (
         {SA},
         lambda w, r: (f"/api/v1/costed-sales/{w['sale']}/", None, "json"),
+    ),
+    ("GET", "/api/v1/customers/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: ("/api/v1/customers/", None, "json"),
+    ),
+    ("GET", "/api/v1/customers/{id}/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (f"/api/v1/customers/{w['customer']}/", None, "json"),
+    ),
+    ("PATCH", "/api/v1/customers/{id}/"): (
+        {SA, WA},
+        lambda w, r: (f"/api/v1/customers/{w['customer']}/", {"name": "Ama M."}, "json"),
+    ),
+    ("GET", "/api/v1/customers/{id}/sales/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (f"/api/v1/customers/{w['customer']}/sales/", None, "json"),
     ),
     ("POST", "/api/v1/item-imports/"): (
         {SA, WA},
@@ -448,12 +498,10 @@ def w(users: dict[str, Any], locations: dict[str, Any], make_user: Callable[...,
     with an open shortfall, one completed sale at branch A, and a user to administer."""
     from tests.conftest import PASSWORD
 
-    brand = Brand.objects.create(name="HP")
     item = Item.objects.create(
         sku="SKU-MX",
         name="Matrix item",
         category=factories.category("Laptop"),
-        brand=brand,
         status=ItemStatus.ACTIVE,
     )
     ItemPrice.objects.create(item=item, min_price=Decimal("3500.00"), max_price=Decimal("3500.00"))
@@ -499,7 +547,6 @@ def w(users: dict[str, Any], locations: dict[str, Any], make_user: Callable[...,
         },
     )
     return {
-        "brand": brand,
         "item": item,
         "wh": wh,
         "a": a,
@@ -511,6 +558,8 @@ def w(users: dict[str, Any], locations: dict[str, Any], make_user: Callable[...,
         "d1_line": d1["lines"][0]["id"],
         "short_line": done["lines"][0]["id"],
         "sale": sale["id"],
+        "receipt": sale["receipt_number"],
+        "customer": sale["customer"]["id"],
         "password": PASSWORD,
     }
 
@@ -556,13 +605,14 @@ def test_operation_per_role(op: tuple[str, str], role: str, w: dict[str, Any]) -
         assert response.status_code == 403, (op, role, response.status_code, response.content)
         assert response.json()["code"] in ("permission_denied", "wrong_branch")
     anonymous = send(APIClient(), op[0], build(w, role), key=True)
-    if op[1] not in ("/health/", "/api/v1/auth/csrf/"):
+    if op[1] not in ("/health/", "/api/v1/auth/csrf/", "/api/v1/public/items/"):
         assert anonymous.status_code in (401, 403), (op, anonymous.status_code)  # CSRF refusal is also a 403
 
 
 def test_public_operations_work_without_logging_in() -> None:
     assert APIClient().get("/health/").status_code == 200
     assert APIClient().get("/api/v1/auth/csrf/").status_code == 200
+    assert APIClient().get("/api/v1/public/items/").status_code == 200  # B14.17
 
 
 @pytest.mark.parametrize("role", ROLES)
