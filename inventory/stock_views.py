@@ -8,7 +8,8 @@ branch-availability: name and quantity); BA and FS only their working branch. Co
 
 from typing import Any, cast
 
-from django.db.models import F, Q, QuerySet
+from django.db.models import Exists, F, OuterRef, Q, QuerySet, Sum
+from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
@@ -22,7 +23,9 @@ from accounts.models import User
 from accounts.serializers import ErrorSerializer
 from branches.models import Location, LocationKind
 from config.errors import ApiError
+from inventory.item_search import text_search
 from inventory.models import Item, StockBalance
+from inventory.pricing import effective_range, money
 from inventory.serializers import (
     BranchAvailabilitySerializer,
     StockBalanceSerializer,
@@ -32,7 +35,8 @@ from inventory.serializers import (
 from roles import constants as c
 from roles.permissions import action_permissions
 from roles.services import active_role
-from stock_ledger.models import MovementType, StockMovement
+from stock_ledger.models import Bucket, MovementType, StockMovement
+from transfers.models import Dispatch
 
 ERROR = OpenApiResponse(ErrorSerializer)
 
@@ -69,6 +73,9 @@ def _by_role(request: Request, qs: QuerySet[Any]) -> QuerySet[Any]:
     return qs
 
 
+by_role = _by_role  # public name for the report engines (B14.16)
+
+
 def scoped_balances(request: Request, location_id: int | None) -> QuerySet[StockBalance]:
     qs = StockBalance.objects.select_related("location", "item", "item__cost")
     location = visible_location(request, location_id)
@@ -86,12 +93,7 @@ def _filtered(request: Request, costed: bool) -> QuerySet[StockBalance]:
         qs = qs.filter(item_id=params["item_id"])
     if params.get("q"):
         text = params["q"].strip()
-        qs = qs.filter(
-            Q(item__name__icontains=text)
-            | Q(item__sku__icontains=text)
-            | Q(item__brand__name__icontains=text)
-            | Q(item__model_name__icontains=text)
-        )
+        qs = qs.filter(item__in=text_search(Item.objects.all(), text))
     return qs.order_by("location_id", "item_id")
 
 
@@ -155,10 +157,20 @@ class BranchAvailabilityView(APIView):
                 "location_id", F("on_hand") - F("reserved")
             )
         )
-        rows = [
-            {"branch_id": b.pk, "branch_name": b.name, "kind": b.kind, "quantity": quantities.get(b.pk, 0)}
-            for b in branches
-        ]
+        rows = []
+        for b in branches:
+            # B14.7 (CR6): the other location's MAXIMUM only (its override, else the base); never a range, and
+            # never the minimum, for any role. Moving stock between locations never changes a price.
+            found = effective_range(item.pk, b.pk)
+            rows.append(
+                {
+                    "branch_id": b.pk,
+                    "branch_name": b.name,
+                    "kind": b.kind,
+                    "quantity": quantities.get(b.pk, 0),
+                    "max_price": None if found is None else money(found.max_price),
+                }
+            )
         return Response(BranchAvailabilitySerializer(rows, many=True).data)
 
 
@@ -193,3 +205,102 @@ class StockMovementListView(generics.GenericAPIView[StockMovement]):
                 qs = qs.filter(**{field: params[field]})
         page = self.paginate_queryset(qs)
         return self.get_paginated_response(self.get_serializer(page, many=True).data)
+
+
+# ---- branch stock with no warehouse source (B14.9; CR7) ---------------------------------------------------
+
+
+class ReconciliationRowSerializer(serializers.Serializer[object]):
+    branch_id = serializers.IntegerField()
+    branch_name = serializers.CharField()
+    item_id = serializers.IntegerField()
+    sku = serializers.CharField()
+    item_name = serializers.CharField()
+    opening_balance = serializers.IntegerField(help_text="Entered by CSV opening balance at the branch.")
+    cancel_credits = serializers.IntegerField(help_text="Credited back by cancelling sales at the branch.")
+    received_from_warehouses = serializers.IntegerField(help_text="Accepted from warehouse dispatches.")
+    without_warehouse_source = serializers.IntegerField(help_text="opening_balance + cancel_credits.")
+    on_hand = serializers.IntegerField()
+    flags = serializers.ListField(child=serializers.ChoiceField(choices=["opening_balance", "cancel_credit"]))
+
+
+class ReconciliationQuerySerializer(serializers.Serializer[object]):
+    branch_id = serializers.IntegerField(required=False, min_value=1)
+    q = serializers.CharField(required=False, allow_blank=True)
+
+
+class BranchReconciliationView(generics.GenericAPIView[StockMovement]):
+    """Branch stock that did not come from a warehouse, read from the ledger (SA, WA, central; BA own branch).
+
+    One row per branch and item that has a CSV opening balance or a sale-cancellation credit. The quantities
+    are ledger sums on the on-hand bucket, so they reconcile with the balances. Read-only: nothing is changed.
+    """
+
+    filter_backends = ()
+    serializer_class = ReconciliationRowSerializer  # type: ignore[assignment]
+    permission_classes = action_permissions("reports.stock")
+
+    @extend_schema(
+        operation_id="stockBranchReconciliation",
+        tags=["stock"],
+        parameters=[ReconciliationQuerySerializer],
+        responses={200: ReconciliationRowSerializer(many=True), 400: ERROR, 401: ERROR, 403: ERROR},
+    )
+    def get(self, request: Request) -> Response:
+        query = ReconciliationQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        params = query.validated_data
+        user = cast(User, request.user)
+        branch = params.get("branch_id")
+        if active_role(user) == c.BRANCH_ADMIN:
+            branch = visible_location(request, branch)  # the own branch; another one is 403
+        from_warehouse = Exists(
+            Dispatch.objects.filter(pk=OuterRef("source_id"), origin_location__kind=LocationKind.WAREHOUSE)
+        )
+        moves = StockMovement.objects.filter(bucket=Bucket.ON_HAND, location__kind=LocationKind.BRANCH)
+        if branch is not None:
+            moves = moves.filter(location_id=branch)
+        if params.get("q"):
+            moves = moves.filter(item__in=text_search(Item.objects.all(), params["q"]))
+        rows = (
+            moves.values("location_id", "location__name", "item_id", "item__sku", "item__name")
+            .annotate(
+                opening=Coalesce(
+                    Sum("quantity_delta", filter=Q(movement_type=MovementType.OPENING_BALANCE)), 0
+                ),
+                credits=Coalesce(
+                    Sum("quantity_delta", filter=Q(movement_type=MovementType.SALE_CANCELLATION)), 0
+                ),
+                received=Coalesce(
+                    Sum(
+                        "quantity_delta",
+                        filter=Q(movement_type=MovementType.DISPATCH_RECEIPT, quantity_delta__gt=0)
+                        & Q(from_warehouse),
+                    ),
+                    0,
+                ),
+                held=Sum("quantity_delta"),
+            )
+            .filter(Q(opening__gt=0) | Q(credits__gt=0))
+            .order_by("location_id", "item__sku")
+        )
+        page = self.paginate_queryset(rows)
+        data = [
+            {
+                "branch_id": r["location_id"],
+                "branch_name": r["location__name"],
+                "item_id": r["item_id"],
+                "sku": r["item__sku"],
+                "item_name": r["item__name"],
+                "opening_balance": r["opening"],
+                "cancel_credits": r["credits"],
+                "received_from_warehouses": r["received"],
+                "without_warehouse_source": r["opening"] + r["credits"],
+                "on_hand": r["held"],
+                "flags": [
+                    f for f, n in (("opening_balance", r["opening"]), ("cancel_credit", r["credits"])) if n
+                ],
+            }
+            for r in page or []
+        ]
+        return self.get_paginated_response(ReconciliationRowSerializer(data, many=True).data)

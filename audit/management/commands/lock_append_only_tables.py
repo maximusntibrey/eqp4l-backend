@@ -16,7 +16,10 @@ APPEND_ONLY_TABLES = [
     "accounts_loginlog",
     "branch_access_switchlog",
     "transfers_dispatchresolution",
+    "sales_receipt",
     "inventory_importbatch",
+    "warehouse_stockadjustment",
+    "warehouse_stockadjustmentline",
 ]
 
 

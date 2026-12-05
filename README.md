@@ -1,7 +1,7 @@
 # eqp4l-backend
 
 Django REST API for the Payless4Laptops inventory and warehouse system. Requirements and plan: [docs/README.md](docs/README.md).
-Python 3.12, Django 5.2 LTS, PostgreSQL 16. Everything runs in Docker; the host Python version does not matter.
+Python 3.12, Django 5.2 LTS, PostgreSQL 18 (same major as production). Everything runs in Docker; the host Python version does not matter.
 
 ## Run it locally (Windows)
 
@@ -10,7 +10,9 @@ Python 3.12, Django 5.2 LTS, PostgreSQL 16. Everything runs in Docker; the host 
    ```powershell
    .\scripts\dev.ps1 up
    ```
-   This creates `.env` from `.env.example` (local-only values), builds the image, starts PostgreSQL 16 and the API, runs `migrate` and the seed hook automatically.
+   This creates `.env` from `.env.example` (local-only values), builds the image, starts PostgreSQL 18 and the API, runs `migrate` and the seed hook automatically.
+
+   Upgrading an existing local checkout from PostgreSQL 16: a PG16 data directory cannot be opened by PG18. Compose now uses a new volume (`pgdata18`, mounted at `/var/lib/postgresql`), so the old `pgdata` volume is left untouched and `up` gives an empty PG18 database. To keep your local data, follow "Local upgrade from PostgreSQL 16 to 18" in `docs/RUNBOOK.md` before running `up` on the new compose file.
 3. Open <http://localhost:8000/health/>. Expected: `{"status":"ok","database":"ok"}`.
 
 4. The browser frontend (<http://localhost:5173> or <http://127.0.0.1:5173>) is already allowed: `.env.example` sets `CORS_ALLOWED_ORIGINS` and `CSRF_TRUSTED_ORIGINS` for both, and the CORS preflight allows `Idempotency-Key`. If you changed `.env` after the first start, run `docker compose up -d` again so the container re-reads it.
@@ -31,12 +33,14 @@ Runs ruff (lint and format), mypy with django-stubs, bandit, pip-audit, `makemig
 ## Deploy notes (host-agnostic)
 
 - Item image upload (`PUT /items/{id}/image/`): the app refuses files over 5 MB with 413 `file_too_large`, but only after the body arrives. Set the reverse proxy or host body limit to about 6 MB (nginx `client_max_body_size 6m`) so oversized bodies are stopped early and a 5 MB image plus multipart overhead still passes.
-- Uploaded images live under `MEDIA_ROOT` (env, default `./media`); give it a persistent disk or volume and serve `/media/` from the host (Django serves it only when DEBUG is on).
+- Uploaded images live under `MEDIA_ROOT` (env, default `./media`); give it a persistent disk or volume. `/media/` is served by Django without authentication in production, including item images (the audit flags this; a media policy is planned, B43.1 in `tasks.md`).
 - Images are stored as uploaded: EXIF metadata (for example GPS) is NOT stripped. Decided (owner, 2026-11-24): keep as is; re-encoding would change the bytes and quality.
 
 ## Changelog
 
-- Sprint 2 Day 7: contract 0.5.2 publishes dashboard low-stock/recent activity, the activity log, and shortfall list/resolution APIs. Both contract copies are synced.
+- Contract 0.11.0 (Sprint 3, Day 14, additive): adds GET `/receipts/{number}/pdf/` (receipt PDF, B14.13), GET `/reports/sales/` and GET `/reports/stock/` (JSON, PDF, CSV, XLSX; B14.15, B14.16). New dependencies reportlab 5.1.3 (BSD) and XlsxWriter 3.3.5 (BSD-2), both pure Python (owner-approved 2026-12-04, O3.10 / D16). No new migration.
+- Contract 0.10.0 (Sprint 3, Day 14): adds GET `/assignments/`, GET `/warehouse/summary/`, GET `/stock/branch-reconciliation/`, POST `/items/bulk-minimum/`, GET `/items/missing-minimum/`, GET `/sales/{id}/receipts/` and the public GET `/public/items/` (no login, throttled); `Sale` gains `receipt_number` and `credit_note_number`; cancelling a sale issues a credit note. Migration sales 0005 (receipts) is new; inventory 0018/0019 stay unapproved.
+- Sprint 2 Day 7 (historical): contract 0.5.2 publishes dashboard low-stock/recent activity, the activity log, and shortfall list/resolution APIs. Both contract copies are synced.
 - Contract 0.1.2 behaviour notes 2026-11-24: `/me` `home_links` has an Activity tile for Warehouse Admin and Branch Admin (OQ-25); the last active Super Admin cannot lose the role, be suspended or deactivated (OQ-26); a Branch Admin's `/users/` list and detail include Front Staff working at their branch (OQ-26).
 
 ## Dependencies
@@ -45,6 +49,12 @@ Pinned with pip-tools: edit `requirements.in` / `requirements-dev.in`, then `doc
 
 ## Status
 
-- Sprint 2 backend features and local checks are complete through Day 10. The Railway production release remains blocked until a verified database and image-volume backup is available.
-- Seed: `scripts/seed.sh` creates SA-0001, one dev user per role (passwords from `.env`), 3 branches and sample data, idempotently.
-- OpenAPI: contract `docs/api/openapi.yaml` is version 0.7.0 and has an owned frontend copy at `../p4linventory-frontend/contract/openapi.yaml`.
+Source of truth for tasks, sprints and decisions: `tasks.md` in the workspace root (outside this repo); the verified audit is the workspace `docs/audit-report.md`. Change requests CR1 to CR9 (generic categories, final permissions, transfer rejection, audit access, customer information, e-receipts, reports, price ranges with branch overrides, warehouse module, screens) win over older documents.
+
+- **Released:** `v1.0.0` (MVP) and `v1.0.1` run on Railway production. Sprint 3 (`v1.1.0`, all change requests) is in progress on branch `sprint/3-cr-implementation-v2`; nothing from it is released.
+- **Built so far for the change requests:** category and attribute management API with JSONB item attributes and the legacy-field data migration (inventory 0003 to 0007). The data migration has not been reviewed or approved for production.
+- **Not built yet:** price ranges and branch overrides, sale price entry with range check, customers, e-receipts, reports and scheduler, notifications, warehouse page and adjustments, branch-to-branch transfers, automatic return on rejection, scoped audit access, public catalogue API. Each has a task ID in `tasks.md`.
+- **Known gaps:** hosted backups and restore are not in place (only local scripts); production auto-migrates on deploy (`AUTO_MIGRATE`), so the destructive migration needs an approval gate first.
+- Seed: `scripts/seed.sh` creates SA-0001, one dev user per role (passwords from `.env`), 3 branches and sample data, idempotently. The built seed still creates three categories; CR1 removes them (B12.2).
+- OpenAPI: contract `docs/api/openapi.yaml` is version 0.11.0 and has an owned frontend copy at `../p4linventory-frontend/contract/openapi.yaml`. Planned: 0.10.0 and 1.0.0. Endpoint groups, built or planned, are in `docs/api/README.md`.
+- Test counts and CI results are not restated here; they were not re-run in the documentation revision.

@@ -35,18 +35,30 @@ def events(locations: dict[str, Any], users: dict[str, Any]) -> list[AuditEvent]
         ("delta_done", "item", "SKU-3", "wh", "WA-0001", 1),
         ("zeta_done", "user", "USR-1", None, "SA-0001", 0),
     ]
-    return [
-        AuditEvent.objects.create(
-            action=action,
-            target_type=target_type,
-            target_ref=ref,
-            location=locations[loc] if loc else None,
-            actor_login_id=login,
-            occurred_at=now - timedelta(minutes=minutes),
-            after_values={"unit_cost": "SECRET-COST-77"},
+    # B14.1: the log is scoped by the ACTING user, so each event names its actor and the actor's place
+    who: dict[str, tuple[str, str, str | None]] = {
+        "BA": ("ba", "branch_admin", "a"),
+        "WA": ("wa", "warehouse_admin", "wh"),
+        "SA": ("sa", "super_admin", None),
+    }
+    made = []
+    for action, target_type, ref, loc, login, minutes in spec:
+        user_key, role, home = who[login[:2]]
+        made.append(
+            AuditEvent.objects.create(
+                action=action,
+                target_type=target_type,
+                target_ref=ref,
+                location=locations[loc] if loc else None,
+                actor=users[user_key],
+                actor_role=role,
+                actor_location=locations[home] if home else None,
+                actor_login_id=login,
+                occurred_at=now - timedelta(minutes=minutes),
+                after_values={"unit_cost": "SECRET-COST-77"},
+            )
         )
-        for action, target_type, ref, loc, login, minutes in spec
-    ]
+    return made
 
 
 def results(client: APIClient, **params: Any) -> list[dict[str, Any]]:
@@ -135,7 +147,10 @@ def test_export_returns_csv_with_the_same_filters_and_scope(users: dict[str, Any
     assert [r[6] for r in rows[1:]] == ["SKU-1", "SKU-2", "SKU-3"]
     assert rows[1][0].endswith("+00:00") and "SECRET-COST" not in response.content.decode()  # Accra is UTC+0
     ba_rows = csv_rows(call(client_as(users["ba"]), "GET", EXPORT))
-    assert {r[3] for r in ba_rows[1:]} == {"Branch A"}  # own branch only
+    assert {r[3] for r in ba_rows[1:]} == {
+        "Branch A",
+        "",
+    }  # the own branch's users (their login has no branch)
     wa_body = call(client_as(users["wa"]), "GET", EXPORT, {"search": "alpha"}).content.decode()
     assert "TRF-9" in wa_body and "SKU-1" not in wa_body
 

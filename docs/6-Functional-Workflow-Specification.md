@@ -2,7 +2,9 @@
 
 > **Status: Background, synced with files 1 to 4 on 2026-11-18.** This is the original workflow specification. It has been updated so it no longer conflicts with the current documents, which win on any difference: [1-Overview-and-Sprints.md](1-Overview-and-Sprints.md), [2-Frontend-Requirements.md](2-Frontend-Requirements.md), [3-Backend-Requirements.md](3-Backend-Requirements.md) and [4-DevOps-Requirements.md](4-DevOps-Requirements.md). It remains the source for workflow steps, GRN and transfer fields, stock movement rules (section 11) and the Django app layout (section 12).
 >
-> **Document set.** [README](README.md) · [1 Overview and Sprints](1-Overview-and-Sprints.md) · [2 Frontend](2-Frontend-Requirements.md) · [3 Backend](3-Backend-Requirements.md) · [4 DevOps](4-DevOps-Requirements.md) · [TASKS](TASKS.md) · [SKILLS](SKILLS.md) · [Gaps and actions](PROJECT_GAPS_AND_ACTIONS.md). Background only: [5 Detailed Requirements](5-Detailed-Requirements.md), [6 Functional Workflow Specification](6-Functional-Workflow-Specification.md).
+> **Document set.** [README](README.md) · [1 Overview and Sprints](1-Overview-and-Sprints.md) · [2 Frontend](2-Frontend-Requirements.md) · [3 Backend](3-Backend-Requirements.md) · [4 DevOps](4-DevOps-Requirements.md) · `tasks.md` (workspace root) · [SKILLS](SKILLS.md) · [Gaps and actions](PROJECT_GAPS_AND_ACTIONS.md). Background only: [5 Detailed Requirements](5-Detailed-Requirements.md), [6 Functional Workflow Specification](6-Functional-Workflow-Specification.md).
+
+> **SUPERSEDED BY CHANGE REQUESTS (CR1 to CR9).** Where this background document disagrees with [3-Backend-Requirements.md](3-Backend-Requirements.md), [1-Overview-and-Sprints.md](1-Overview-and-Sprints.md) or `design/PERMISSION_TABLE.md`, those win. Statements below about fixed categories and sub-types (Laptop, Laptop Part, Accessory with condition and grade lists), a single price per item, audit or activity logs visible by location, per-person price and receiving grants, and rejected stock staying reserved until a person resolves it are **no longer true**: categories and attributes are user-defined data (CR1), prices are min/max ranges with branch overrides and the maximum is the list price (CR6, CR8), audit access is scoped by acting user and FS has none (CR4), rejection returns stock to the sender (CR3). Task IDs are in `tasks.md` (workspace root). Sections marked below are corrected in place; the rest is historical.
 
 ## Functional Workflow Breakdown & Implementation Baseline
 
@@ -233,7 +235,7 @@ Applies to users other than front staff (scheduled for Sprint 5).
 |---|---|
 | Approve all | Credit all dispatched quantities to destination branch; close transfer. |
 | Approve partially | Credit only accepted quantities; record discrepancy and keep remaining quantity unresolved until disposition. |
-| Reject all | Do not credit destination branch; record rejection reason and keep stock discrepancy/return process traceable. |
+| Reject all | Do not credit destination branch; record the rejection reason. **Corrected by CR3:** the stock returns to the sender automatically (warehouse for warehouse-to-branch, the sending branch for branch-to-branch), status Rejected, audit-logged. It no longer waits for a manual resolution. |
 
 ### 5.3 Example: dispatch 100, receive 95
 
@@ -285,7 +287,7 @@ The branch receives 95 units into available stock. The remaining 5 units must re
 - Sender cannot approve the receiving decision on behalf of the destination branch.
 - Only approved quantities are added to destination stock.
 - Reserved and in-transit quantities cannot be sold by the sending or receiving branch.
-- Rejected, missing or damaged quantities remain attached to the transfer until resolved.
+- Missing or damaged quantities remain attached to the transfer until resolved. **Corrected by CR3:** a fully rejected quantity is returned to the sender at once and does not stay reserved.
 - Every transfer records source, destination, initiator, dispatch user, receiver, approver, timestamps, item quantities and notes.
 - Transfer dispatch and source stock reservation must be atomic to prevent overselling.
 

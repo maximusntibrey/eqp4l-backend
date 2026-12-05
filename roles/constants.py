@@ -4,7 +4,7 @@ SUPER_ADMIN = "super_admin"
 WAREHOUSE_ADMIN = "warehouse_admin"
 BRANCH_ADMIN = "branch_admin"
 FRONT_STAFF = "front_staff"
-CENTRAL_WAREHOUSE = "central_warehouse"  # read-only view across all warehouses (contract 0.8.0)
+CENTRAL_WAREHOUSE = "central_warehouse"  # the warehouse side of WA over every warehouse (D10, OQ-52)
 
 # Order matters: the first role a user holds is their active role until role switching (Sprint 5).
 ROLE_PRIORITY = [SUPER_ADMIN, WAREHOUSE_ADMIN, CENTRAL_WAREHOUSE, BRANCH_ADMIN, FRONT_STAFF]

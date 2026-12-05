@@ -21,4 +21,5 @@ The OpenAPI contract at `docs/api/openapi.yaml` is the only link to the frontend
 - Never force-push or rewrite history.
 - Do not break live Railway deployments: migrations safe on existing data, build must pass before merging to `main`.
 - Work on feature branches merged by pull request.
-- Tick TASKS steps only after verification.
+- Tick tasks.md steps only after verification.
+- tasks.md (workspace root, ../tasks.md) is the single source of truth. Update it when a task starts or finishes. Never create other task, TODO, or backlog files.

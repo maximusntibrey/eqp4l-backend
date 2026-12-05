@@ -33,8 +33,7 @@ GETS = [
     "/api/v1/branches/",
     "/api/v1/users/",
     "/api/v1/dashboard/",
-    "/api/v1/item-categories/",
-    "/api/v1/brands/",
+    "/api/v1/categories/",
     "/api/v1/items/",
     "/api/v1/costed-items/",
     "/api/v1/stock/",
@@ -168,6 +167,25 @@ def first(parsed: Any, **match: Any) -> dict[str, Any] | None:
     return None
 
 
+def make_category(s: Smoke, tag: str) -> dict[str, Any] | None:
+    status, made = s.call(
+        "POST",
+        "/api/v1/categories/",
+        {"internal_key": f"smoke-{tag}", "name": f"Smoke {tag}"},
+        expect_refusal_ok=False,
+    )
+    if status != 201:
+        return None
+    s.call(
+        "POST",
+        f"/api/v1/categories/{made['id']}/attributes/",
+        {"internal_key": "note", "name": "Note", "data_type": "text"},
+        expect_refusal_ok=False,
+    )
+    _, fresh = s.call("GET", f"/api/v1/categories/{made['id']}/")
+    return dict(fresh) if isinstance(fresh, dict) else made
+
+
 def cycles(s: Smoke) -> None:
     tag = uuid.uuid4().hex[:6]
     _, me = s.call("GET", "/api/v1/auth/me/")
@@ -177,26 +195,23 @@ def cycles(s: Smoke) -> None:
     shop = first(branches, branch_type="branch", is_active=True)
     if ((me or {}).get("must_pick_branch") or "working_branch.select" in permissions) and shop:
         s.call("PUT", "/api/v1/working-branch/", {"branch_id": shop["id"]})
-    _, categories = s.call("GET", "/api/v1/item-categories/")
-    _, brands = s.call("GET", "/api/v1/brands/")
-    category = categories[0] if isinstance(categories, list) and categories else None
-    brand = first(brands)
+    _, categories = s.call("GET", "/api/v1/categories/")
+    category = first(categories, is_active=True) if isinstance(categories, list) else None
+    if "items.manage" in permissions:
+        # a fresh system has no categories (B12.2): the smoke run makes its own, once
+        category = category or make_category(s, tag)
     if category:
-        s.call("GET", f"/api/v1/item-field-definitions/?category_id={category['id']}")
-    if "items.manage" in permissions and category and brand and category.get("subtypes"):
-        specs = {"processor": "Core i5", "ram_gb": 16, "storage_gb": 512, "storage_type": "NVMe SSD"}
+        s.call("GET", f"/api/v1/categories/{category['id']}/")
+    if "items.manage" in permissions and category:
+        values = (
+            {"note": f"smoke {tag}"} if first(category.get("attributes", []), internal_key="note") else {}
+        )
         status, item = s.call(
             "POST",
             "/api/v1/items/",
             {
-                "name": f"Smoke {tag}",
                 "category_id": category["id"],
-                "subtype_id": category["subtypes"][0]["id"],
-                "brand_id": brand["id"],
-                "model_name": f"SMK-{tag}",
-                "mpn": f"SMK{tag}",
-                "condition": "new",
-                "key_specs": specs,
+                "dynamic_attributes": values,
             },
             expect_refusal_ok=False,
         )
@@ -204,7 +219,7 @@ def cycles(s: Smoke) -> None:
             s.call(
                 "PATCH",
                 f"/api/v1/items/{item['id']}/",
-                {"model_name": f"SMK-{tag}-b"},
+                {"min_price": "10.00", "max_price": "20.00"},
                 expect_refusal_ok=False,
             )
     if "users.manage" in permissions:
@@ -295,9 +310,10 @@ def cycles(s: Smoke) -> None:
                 {"reason": "api-smoke"},
                 expect_refusal_ok=False,
             )
-    if "items.import" in permissions and warehouse:
-        header = "sku,name,category,subtype,brand,model_name,mpn,condition,opening_quantity,unit_cost"
-        csv = f"{header}\n,Smoke import {tag},Laptop,Business,HP,SMK{tag},SMKI{tag},new,1,1.00\n".encode()
+    if "items.import" in permissions and warehouse and category:
+        header = "sku,category,opening_quantity,unit_cost"
+        row = f",{category['name']},1,1.00"
+        csv = f"{header}\n{row}\n".encode()
         s.call(
             "POST",
             "/api/v1/item-imports/",

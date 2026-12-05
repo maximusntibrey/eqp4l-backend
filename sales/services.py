@@ -7,7 +7,7 @@ Audit events: sale_recorded, sale_cancelled (plus the stock service's stock_post
 
 import uuid
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from django.db import transaction
 from django.db.models import QuerySet
@@ -18,11 +18,14 @@ from accounts.models import User
 from audit.services import record_event
 from branches.models import LocationKind
 from config.errors import ApiError
-from inventory.models import ItemCost, ItemPrice
+from customers.services import clean_customer, find_or_create_customer
+from inventory.models import ItemCost
+from inventory.pricing import effective_ranges
 from roles import constants as c
 from roles.permissions import require_action, require_location
 from roles.services import active_role
-from sales.models import PaymentMethod, Sale, SaleCancellation, SaleLine, SaleStatus
+from sales.models import PaymentMethod, ReceiptKind, Sale, SaleCancellation, SaleLine, SaleStatus
+from sales.receipts import issue_receipt
 from stock_ledger.models import Bucket, MovementType, SourceType, StockMovement
 from stock_ledger.services import StockChange, post_stock_changes
 from warehouse.services import active_items
@@ -30,17 +33,51 @@ from warehouse.services import active_items
 MAX_TOTAL = Decimal(10) ** 10
 
 
+class PriceRangeRefused(ApiError):
+    """A sale line priced outside the branch's range (B13.7). The view logs it AFTER the request's transaction
+    has rolled back (B14.5), so the audit row survives the 400. It carries no bound: the message never names
+    one."""
+
+    def __init__(self, message: str, field: str, *, sku: str, entered: Decimal, list_price: Decimal) -> None:
+        super().__init__(400, "validation_error", message, field)
+        self.sku, self.entered, self.list_price = sku, entered, list_price
+
+
+def log_blocked_price(request: HttpRequest, actor: User, refused: PriceRangeRefused) -> None:
+    """B14.5 (CR8, CR4): who tried which item at which branch for which price. Called outside the rolled-back
+    transaction, so the event exists even though the sale returned 400. No minimum is ever written."""
+    location = working_branch(actor, request)
+    record_event(
+        "sale_price_blocked",
+        request=request,
+        actor=actor,
+        actor_role=active_role(actor) or "",
+        location=location,
+        target_type="item",
+        target_ref=refused.sku,
+        after={
+            "sku": refused.sku,
+            "branch_id": location.pk if location else None,
+            "entered_price": str(refused.entered),
+            "list_price": str(refused.list_price),
+        },
+    )
+
+
 def sale_queryset() -> QuerySet[Sale]:
     return Sale.objects.select_related(
-        "location", "staff", "payment_method", "cancellation__cancelled_by"
-    ).prefetch_related("lines__item")
+        "location", "staff", "payment_method", "customer", "cancellation__cancelled_by"
+    ).prefetch_related("lines__item", "receipts")
 
 
 def record_sale(request: HttpRequest, actor: User, data: dict[str, Any], operation_id: uuid.UUID) -> Sale:
-    """Sell in the caller's working branch at the price list price; blocked when stock is short.
+    """Sell in the caller's working branch at an actual price inside the branch's range.
+
+    Blocked when stock is short.
 
     Rules: only Active items with a selling price (OQ-21); one line per item; quantity at most the
-    available stock (409 insufficient_stock, nothing is written); the price is never taken from the client.
+    available stock (409 insufficient_stock, nothing is written); the unit price is the seller's, checked
+    on the server.
     """
     require_action(actor, "sales.record")
     location = working_branch(actor, request)
@@ -49,20 +86,47 @@ def record_sale(request: HttpRequest, actor: User, data: dict[str, Any], operati
     if location.kind != LocationKind.BRANCH:
         raise ApiError(403, "wrong_branch", "Sales are recorded in a branch.")
     require_location(actor, location, request.session)
+    customer_data = clean_customer(data.get("customer"))  # B13.9: name and a usable phone on every sale
     method = PaymentMethod.objects.filter(code=data["payment_method"], is_active=True).first()
     if method is None:
         raise ApiError(400, "validation_error", "Choose a payment method.", "payment_method")
     lines: list[dict[str, Any]] = data["lines"]
     items = active_items(lines, "sold")
-    prices = dict(ItemPrice.objects.filter(item__in=items.values()).values_list("item_id", "selling_price"))
+    # CR6/CR8: the selling branch's effective range (its override, else the base). The seller may type the
+    # actual
+    # unit price; it defaults to the maximum and must lie inside [min, max], inclusive. No role is exempt (SA
+    # included) and an item with no minimum cannot be sold yet (B13.17). One refused line refuses the sale.
+    ranges = effective_ranges(items.keys(), location.pk)
+    prices: dict[int, Decimal] = {}
     for i, line in enumerate(lines):
-        if line["item_id"] not in prices:
+        found = ranges.get(line["item_id"])
+        name = items[line["item_id"]].name
+        if found is None:
             raise ApiError(
                 400,
                 "validation_error",
-                f"{items[line['item_id']].name} has no selling price yet, so it cannot be sold.",
+                f"{name} has no selling price yet, so it cannot be sold.",
                 f"lines[{i}].item_id",
             )
+        if found.min_price is None:
+            raise ApiError(
+                400,
+                "validation_error",
+                f"{name} has no minimum price yet, so it cannot be sold. "
+                "Ask a Super Admin or Warehouse Admin to set the minimum.",
+                f"lines[{i}].unit_price",
+            )
+        price = line.get("unit_price", found.max_price)
+        if not found.min_price <= price <= found.max_price:
+            raise PriceRangeRefused(
+                # Owner decision 2026-12-04: no bound in the message (Front Staff never see the minimum).
+                f"The price of {name} is outside the allowed range.",
+                f"lines[{i}].unit_price",
+                sku=items[line["item_id"]].sku,
+                entered=price,
+                list_price=found.max_price,
+            )
+        prices[line["item_id"]] = price
     role = active_role(actor) or ""
     total = sum((prices[ln["item_id"]] * ln["quantity"] for ln in lines), Decimal("0.00"))
     if total >= MAX_TOTAL:  # the column holds 10 integer digits
@@ -75,8 +139,10 @@ def record_sale(request: HttpRequest, actor: User, data: dict[str, Any], operati
             .order_by("item_id")
             .values_list("item_id", "average_cost")
         )
+        customer, _ = find_or_create_customer(request, actor, customer_data)
         sale = Sale.objects.create(
             reference=uuid.uuid4().hex[:20],  # replaced below, once the id exists
+            customer=customer,
             location=location,
             staff=actor,
             payment_method=method,
@@ -92,12 +158,16 @@ def record_sale(request: HttpRequest, actor: User, data: dict[str, Any], operati
                     item=items[ln["item_id"]],
                     quantity=ln["quantity"],
                     unit_price=prices[ln["item_id"]],
+                    max_price_snapshot=ranges[ln["item_id"]].max_price,
+                    min_price_snapshot=cast(Decimal, ranges[ln["item_id"]].min_price),  # checked above
+                    discount=ranges[ln["item_id"]].max_price - prices[ln["item_id"]],
                     line_total=prices[ln["item_id"]] * ln["quantity"],
                     unit_cost_snapshot=costs.get(ln["item_id"], Decimal("0")),  # 4 dp, never in the API
                 )
                 for ln in lines
             ]
         )
+        issue_receipt(sale)  # B14.11: numbered and frozen in the same transaction as the sale
         post_stock_changes(
             [
                 StockChange(
@@ -126,7 +196,21 @@ def record_sale(request: HttpRequest, actor: User, data: dict[str, Any], operati
             location=location,
             target_type="sale",
             target_ref=sale.reference,
-            after={"lines": len(rows), "total": str(total), "payment_method": method.code},
+            after={
+                "lines": len(rows),
+                "total": str(total),
+                "payment_method": method.code,
+                "customer": customer.reference,  # the reference only: no name, phone or email
+                # B14.5: each line's entered price against the list price (the maximum); never the minimum
+                "prices": [
+                    {
+                        "sku": row.item.sku,
+                        "entered_price": str(row.unit_price),
+                        "list_price": str(row.max_price_snapshot),
+                    }
+                    for row in rows
+                ],
+            },
             operation_id=operation_id,
         )
     return sale
@@ -188,6 +272,9 @@ def cancel_sale(
         )
         sale.status = SaleStatus.CANCELLED
         sale.save(update_fields=["status"])
+        # B14.14: the void issues a numbered credit note; the original receipt is never touched
+        original = sale.receipts.filter(kind=ReceiptKind.RECEIPT).first()
+        issue_receipt(sale, ReceiptKind.CREDIT_NOTE, original.number if original else None)
         record_event(
             "sale_cancelled",
             request=request,

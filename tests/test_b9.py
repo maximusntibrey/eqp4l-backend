@@ -4,22 +4,21 @@ from time import monotonic
 
 from rest_framework.test import APIClient
 
-from inventory.models import Brand, Category, Item
+from inventory.models import Item
+from tests import factories
 from tests.api import client_as
 
 
 def test_search_and_product_list_complete_within_two_seconds(
     users: dict[str, object], locations: dict[str, object]
 ) -> None:
-    category = Category.objects.get(name="Laptop")
-    brand = Brand.objects.create(name="Performance")
+    category = factories.category("Laptop")
     items = [
         Item.objects.create(
             sku=f"PERF-{index:04d}",
             name=f"Performance Laptop {index}",
-            model_name=f"P{index}",
+            dynamic_attributes={"model_name": f"P{index}"},
             category=category,
-            brand=brand,
             status="active",
         )
         for index in range(250)

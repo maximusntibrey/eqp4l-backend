@@ -10,20 +10,18 @@ from django.db import connection
 
 from audit.models import AuditEvent
 from config.errors import ApiError
-from inventory.models import Brand, Category, Condition, Item, StockBalance
+from inventory.models import Item, StockBalance
 from stock_ledger.models import Bucket, MovementType, SourceType, StockMovement
 from stock_ledger.services import StockChange, post_stock_changes
+from tests import factories
 
 
 @pytest.fixture
 def item(db: None) -> Item:
-    brand = Brand.objects.create(name="TestBrand")
     return Item.objects.create(
         sku="SKU-T1",
         name="Test Laptop",
-        category=Category.objects.get(name="Laptop"),
-        brand=brand,
-        condition=Condition.NEW,
+        category=factories.category("Laptop"),
     )
 
 
@@ -211,9 +209,7 @@ def test_two_concurrent_copies_of_one_operation_post_once(locations: dict[str, A
 
 @pytest.mark.django_db(transaction=True)
 def test_same_operation_id_on_different_items_posts_once(locations: dict[str, Any], item: Item) -> None:
-    other = Item.objects.create(
-        sku="SKU-T2", name="Other", category=item.category, brand=item.brand, condition=Condition.NEW
-    )
+    other = Item.objects.create(sku="SKU-T2", name="Other", category=item.category)
     a, op = locations["a"], uuid.uuid4()
     barrier = Barrier(2)
 
