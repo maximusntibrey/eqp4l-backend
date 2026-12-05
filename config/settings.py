@@ -46,6 +46,9 @@ INSTALLED_APPS = [
     "transfers",
     "sales",
     "audit",
+    "notifications",
+    "customers",
+    "reports",
 ]
 
 AUTH_USER_MODEL = "accounts.User"
@@ -161,7 +164,27 @@ CORS_ALLOW_HEADERS = (*default_headers, "idempotency-key")
 CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
 
+# B14.9 (CR7): branch stock comes from warehouse assignments. A CSV opening balance AT A BRANCH has no
+# warehouse source, so new ones are refused (400 on `location_id`) unless this is switched on for a
+# controlled go-live load.
+BRANCH_OPENING_IMPORTS_ALLOWED = env.bool("BRANCH_OPENING_IMPORTS_ALLOWED", default=False)
+
+# B13.3: proxies in front of the app (Railway: 1) so the client address is right for lockout, throttles and
+# audit,
+# and the rate limits ("count/period"). A limit of 0 or an empty value is not allowed: change the number
+# instead.
+NUM_PROXIES = env.int("NUM_PROXIES", default=0)
+THROTTLE_RATES = {
+    "auth": env("THROTTLE_AUTH", default="20/min"),
+    "writes": env("THROTTLE_WRITES", default="240/min"),
+    "public": env("THROTTLE_PUBLIC", default="60/min"),
+    "reads": env("THROTTLE_READS", default="60/min"),
+}
+
 REST_FRAMEWORK = {
+    "NUM_PROXIES": NUM_PROXIES,
+    "DEFAULT_THROTTLE_CLASSES": ["config.throttling.WriteRateThrottle"],
+    "DEFAULT_THROTTLE_RATES": THROTTLE_RATES,
     # Deny by default; views opt in. Until a one-time password is changed only /auth/* is open.
     "DEFAULT_AUTHENTICATION_CLASSES": ["accounts.authentication.SessionAuth"],
     "DEFAULT_PERMISSION_CLASSES": [
@@ -179,7 +202,7 @@ REST_FRAMEWORK = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "Payless4Laptops Inventory API",
     "DESCRIPTION": "Inventory & warehouse system. The OpenAPI contract is the frontend's only link.",
-    "VERSION": "0.8.0",
+    "VERSION": "0.11.0",
     "SERVE_INCLUDE_SCHEMA": False,
     "ENUM_NAME_OVERRIDES": {
         "BranchTypeEnum": "branches.models.LocationKind",
@@ -191,9 +214,8 @@ SPECTACULAR_SETTINGS = {
         "ItemStatusEnum": "inventory.models.ItemStatus",
         "ItemStatusTargetEnum": "inventory.serializers.STATUS_TARGETS",
         "MovementTypeEnum": "stock_ledger.models.MovementType",
-        "ConditionEnum": "inventory.models.Condition",
-        "GradeEnum": "inventory.models.Grade",
         "SaleStatusEnum": "sales.models.SaleStatus",
+        "AttributeDataTypeEnum": "inventory.models.AttributeDataType",
         "UserStatusTargetEnum": "accounts.user_views.STATUS_TARGETS",
     },
 }

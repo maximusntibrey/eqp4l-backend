@@ -65,6 +65,11 @@ class MenuItemSerializer(serializers.Serializer[object]):
     path = serializers.CharField()
 
 
+class CatalogHintSerializer(serializers.Serializer[object]):
+    has_active_category = serializers.BooleanField()
+    can_create_categories = serializers.BooleanField()
+
+
 class MeSerializer(serializers.Serializer[object]):
     user = UserSerializer()
     active_role = serializers.ChoiceField(choices=ROLE_CHOICES)
@@ -76,6 +81,7 @@ class MeSerializer(serializers.Serializer[object]):
     permissions = serializers.ListField(child=serializers.ChoiceField(choices=[(a, a) for a in ACTIONS]))
     menu = MenuItemSerializer(many=True)
     home_links = MenuItemSerializer(many=True)
+    catalog = CatalogHintSerializer()
 
 
 class CsrfSerializer(serializers.Serializer[object]):

@@ -1,7 +1,9 @@
-"""Contract 0.8.0: warehouses behave like branches for visibility; the read-only central warehouse role.
+"""Contract 0.8.0: warehouses behave like branches for visibility; the central warehouse role.
 
 WA acts and reads only in their own warehouse and sees other warehouses only as name, kind and quantity.
-The central user reads every warehouse together and writes nothing. BA and FS are unchanged; cost never
+The central user reads every warehouse together. B12.1 (owner decision 2026-11-30, D10): it also WRITES in
+every warehouse (receipts, assignments) but never in a branch, and still never sells, manages users, or sees
+cost, audit or the dashboard. BA and FS are unchanged apart from CR2 (FS has no dispatch reads); cost never
 reaches a role without `items.view_cost`.
 """
 
@@ -12,8 +14,9 @@ from typing import Any
 import pytest
 
 from branches.models import Location
-from inventory.models import Brand, Category, Item, ItemPrice, StockBalance
+from inventory.models import Item, ItemPrice, StockBalance
 from roles.models import Role, UserRole
+from tests import factories
 from tests.api import call, client_as
 from tests.test_b6_sales import stock
 
@@ -28,11 +31,10 @@ def item(db: None) -> Item:
     row = Item.objects.create(
         sku="SKU-CW",
         name="CW item",
-        category=Category.objects.get(name="Laptop"),
-        brand=Brand.objects.create(name="HP"),
+        category=factories.category("Laptop"),
         status="active",
     )
-    ItemPrice.objects.create(item=row, selling_price=Decimal("3500.00"))
+    ItemPrice.objects.create(item=row, min_price=Decimal("3500.00"), max_price=Decimal("3500.00"))
     return row
 
 
@@ -145,17 +147,17 @@ def test_wa_sees_other_warehouses_as_name_kind_and_quantity_only(
     users: dict[str, Any], locations: dict[str, Any], item: Item, world: dict[str, Any]
 ) -> None:
     rows = call(client_as(users["wa"]), "GET", f"/api/v1/items/{item.pk}/branch-availability/").json()
-    assert all(set(r) == {"branch_id", "branch_name", "kind", "quantity"} for r in rows)
+    assert all(set(r) == {"branch_id", "branch_name", "kind", "quantity", "max_price"} for r in rows)
     by_id = {r["branch_id"]: r for r in rows}
     assert locations["wh"].pk not in by_id  # their own warehouse is in /stock/, not in the lookup
     other = by_id[locations["wh2"].pk]
     assert other["kind"] == "warehouse" and other["branch_name"] == "Second Warehouse"
     assert other["quantity"] == 2  # 3 received, 1 reserved by the dispatch: available only
     assert by_id[locations["a"].pk]["kind"] == "branch" and by_id[locations["a"].pk]["quantity"] == 5
-    assert not has_cost(rows) and "price" not in str(rows).lower()
+    assert not has_cost(rows) and "min_price" not in str(rows).lower()
 
 
-# ---- Central warehouse: all warehouses, read only ----------------------------------------------
+# ---- Central warehouse: every warehouse, no branch ---------------------------------------------
 
 
 def test_central_user_has_the_role_permissions_and_menu(users: dict[str, Any]) -> None:
@@ -170,6 +172,12 @@ def test_central_user_has_the_role_permissions_and_menu(users: dict[str, Any]) -
         "dispatches.view",
         "find.use",
         "goods_receipts.view",
+        "goods_receipts.manage",
+        "dispatches.create",
+        "warehouse.view",
+        "warehouse.adjust",
+        "reports.stock",
+        "notifications.view",
     }
     assert [m["key"] for m in body["menu"]] == ["stock", "receive_stock", "dispatch", "find"]
     assert body["home_links"] == [] and body["all_branches"] is False
@@ -207,12 +215,9 @@ def test_central_user_lookup_lists_branches_and_warehouses(
 
 
 WRITES: list[tuple[str, str, Any]] = [
-    ("POST", GRN, {"supplier_name": "X", "lines": [{"item_id": 1, "quantity": 1, "unit_cost": "1.00"}]}),
-    ("POST", TRF, {"destination_id": 1, "lines": [{"item_id": 1, "quantity": 1}]}),
     ("POST", "/api/v1/dispatches/1/receive/", {"decision": "reject", "reason": "no"}),
     ("POST", "/api/v1/items/", {"name": "x"}),
     ("PATCH", "/api/v1/items/1/", {"name": "x"}),
-    ("POST", "/api/v1/brands/", {"name": "x"}),
     ("POST", "/api/v1/branches/", {"name": "x", "code": "X", "branch_type": "branch"}),
     ("POST", "/api/v1/users/", {"full_name": "x", "roles": ["front_staff"]}),
     ("POST", "/api/v1/sales/", {"lines": []}),
@@ -247,13 +252,56 @@ def test_central_user_cannot_read_cost_or_other_roles_screens(url: str, users: d
     assert client_as(users["cw"]).get(url).status_code == 403, url
 
 
-def test_central_user_cannot_act_on_a_warehouse_through_the_stock_rules(
+def test_central_user_acts_in_every_warehouse_and_never_in_a_branch(
     users: dict[str, Any], locations: dict[str, Any], world: dict[str, Any], item: Item
 ) -> None:
     from roles.permissions import can_act_in
 
-    assert not any(can_act_in(users["cw"], locations[k], {}) for k in ("wh", "wh2", "a"))
+    assert all(can_act_in(users["cw"], locations[k], {}) for k in ("wh", "wh2"))
+    assert not any(can_act_in(users["cw"], locations[k], {}) for k in ("a", "b"))
     assert not has_cost(client_as(users["cw"]).get(f"/api/v1/items/{item.pk}/").json())
+
+
+def test_central_user_receives_goods_into_any_warehouse_without_seeing_cost(
+    users: dict[str, Any], locations: dict[str, Any], world: dict[str, Any], item: Item
+) -> None:
+    cw = client_as(users["cw"])
+    line = {"item_id": item.pk, "quantity": 4, "unit_cost": "12.00"}
+    before = {k: StockBalance.objects.get(location=locations[k], item=item).on_hand for k in ("wh", "wh2")}
+    for key in ("wh", "wh2"):
+        made = call(
+            cw, "POST", GRN, {"supplier_name": "CW", "warehouse_id": locations[key].pk, "lines": [line]}
+        )
+        assert made.status_code == 201, made.content
+        assert not has_cost(made.json())  # unit cost may be entered, never read back (cost is SA and WA only)
+        assert StockBalance.objects.get(location=locations[key], item=item).on_hand == before[key] + 4
+    omitted = call(cw, "POST", GRN, {"supplier_name": "CW", "lines": [line]})
+    assert omitted.status_code == 400  # several warehouses: the id is required, as for everyone
+    at_branch = call(
+        cw, "POST", GRN, {"supplier_name": "CW", "warehouse_id": locations["a"].pk, "lines": [line]}
+    )
+    assert at_branch.status_code == 400  # a branch is not a warehouse
+
+
+def test_central_user_assigns_stock_from_any_warehouse_to_a_branch(
+    users: dict[str, Any], locations: dict[str, Any], world: dict[str, Any], item: Item
+) -> None:
+    cw = client_as(users["cw"])
+    for key in ("wh", "wh2"):
+        sent = {
+            "warehouse_id": locations[key].pk,
+            "destination_id": locations["b"].pk,
+            "lines": [{"item_id": item.pk, "quantity": 1}],
+        }
+        made = call(cw, "POST", TRF, sent)
+        assert made.status_code == 201, made.content
+    refused = call(cw, "POST", TRF, {"destination_id": locations["a"].pk, "lines": []})
+    assert refused.status_code == 400
+    # the central user cannot confirm the arrival at a branch (M11: SA and the receiving BA only)
+    first = call(cw, "GET", TRF).json()["results"][0]["id"]
+    assert (
+        call(cw, "POST", f"{TRF}{first}/receive/", {"decision": "reject", "reason": "no"}).status_code == 403
+    )
 
 
 # ---- Branch roles unchanged -------------------------------------------------------------------
@@ -275,7 +323,7 @@ def test_branch_roles_are_unchanged(
     fs = client_as(users["fs"])
     assert call(fs, "GET", GRN).status_code == 403
     assert call(fs, "PUT", "/api/v1/working-branch/", {"branch_id": locations["a"].pk}).status_code == 200
-    assert len(call(fs, "GET", TRF).json()["results"]) == 2
+    assert call(fs, "GET", TRF).status_code == 403  # M6 (CR2): Front Staff have no dispatch reads
     fs_rows = call(fs, "GET", f"/api/v1/items/{item.pk}/branch-availability/").json()
     assert {r["kind"] for r in fs_rows} == {"branch"}
 

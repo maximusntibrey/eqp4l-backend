@@ -19,7 +19,8 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from PIL import Image
 from rest_framework.test import APIClient
 
-from inventory.models import Brand, Category, Item, ItemPrice, ItemStatus
+from inventory.models import Attribute, BranchPrice, Category, Item, ItemPrice, ItemStatus
+from tests import factories
 from tests.api import client_as
 from tests.test_b6_sales import stock
 from tests.test_items_api import body as item_body
@@ -45,8 +46,8 @@ def png() -> SimpleUploadedFile:
 
 
 def csv_upload(w: dict[str, Any]) -> dict[str, Any]:
-    header = "sku,name,category,subtype,brand,model_name,mpn,condition,opening_quantity,unit_cost"
-    text = f"{header}\n,Matrix Laptop,Laptop,Business,HP,M1,MPN-M1,new,3,100.00\n"
+    header = "sku,category,opening_quantity,unit_cost"
+    text = f"{header}\n,Laptop,3,100.00\n"
     return {"file": SimpleUploadedFile("s.csv", text.encode()), "dry_run": "true", "location_id": w["wh"].pk}
 
 
@@ -54,6 +55,43 @@ def _inactive_branch(w: dict[str, Any]) -> str:
     """Activate needs an inactive branch."""
     type(w["b"]).objects.filter(pk=w["b"].pk).update(is_active=False)
     return f"/api/v1/branches/{w['b'].pk}/activate/"
+
+
+def _attribute(w: dict[str, Any]) -> Attribute:
+    category = factories.category("Laptop")
+    return Attribute.objects.get_or_create(
+        category=category, internal_key="matrix_text", defaults={"name": "Matrix", "data_type": "text"}
+    )[0]
+
+
+def _category_ids() -> list[int]:
+    return list(Category.objects.order_by("display_order", "id").values_list("pk", flat=True))
+
+
+def _own_notification(w: dict[str, Any], role: str) -> str:
+    """A notification addressed to the calling role's user (an unread one to mark read)."""
+    from notifications.services import notify
+
+    row = notify("matrix_probe", recipient=w["users"][role], payload={"n": 1})[0]
+    return f"/api/v1/notifications/{row.pk}/read/"
+
+
+def _override_url(w: dict[str, Any]) -> str:
+    """Delete needs an existing branch override."""
+    fields = {"min_price": "5.00", "max_price": "9.00", "reason": "Matrix"}
+    BranchPrice.objects.get_or_create(item=w["item"], location=w["a"], defaults=fields)
+    return f"/api/v1/items/{w['item'].pk}/price-overrides/{w['a'].pk}/"
+
+
+def _adjustment_url(w: dict[str, Any]) -> str:
+    """Read needs an existing adjustment at the warehouse (written by the Super Admin, in every scope)."""
+    client = client_as(w["users"][SA])
+    body = {"reason_type": "found", "reason": "Matrix", "lines": [{"item_id": w["item"].pk, "quantity": 1}]}
+    made = client.post(
+        "/api/v1/stock-adjustments/", body, format="json", HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4())
+    )
+    assert made.status_code == 201, made.content
+    return f"/api/v1/stock-adjustments/{made.json()['id']}/"
 
 
 # (method, path template) -> (roles that may do it, builder(w, role) -> (url, body, format))
@@ -147,21 +185,96 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         ),
     ),
     ("GET", "/api/v1/dashboard/"): ({SA, WA, BA}, lambda w, r: ("/api/v1/dashboard/", None, "json")),
-    ("GET", "/api/v1/item-categories/"): (EVERYONE, lambda w, r: ("/api/v1/item-categories/", None, "json")),
-    ("GET", "/api/v1/brands/"): (EVERYONE, lambda w, r: ("/api/v1/brands/", None, "json")),
-    ("POST", "/api/v1/brands/"): ({SA, WA}, lambda w, r: ("/api/v1/brands/", {"name": "Acer"}, "json")),
-    ("PATCH", "/api/v1/brands/{id}/"): (
+    ("GET", "/api/v1/categories/"): (EVERYONE, lambda w, r: ("/api/v1/categories/", None, "json")),
+    ("POST", "/api/v1/categories/"): (
         {SA, WA},
-        lambda w, r: (f"/api/v1/brands/{w['brand'].pk}/", {"name": "HP Inc"}, "json"),
+        lambda w, r: ("/api/v1/categories/", {"internal_key": "tablet", "name": "Tablet"}, "json"),
     ),
-    ("GET", "/api/v1/item-field-definitions/"): (
+    ("POST", "/api/v1/categories/reorder/"): (
+        {SA, WA},
+        lambda w, r: ("/api/v1/categories/reorder/", {"ids": _category_ids()[::-1]}, "json"),
+    ),
+    ("GET", "/api/v1/categories/{id}/"): (
         EVERYONE,
-        lambda w, r: ("/api/v1/item-field-definitions/", {"category_id": w["item"].category_id}, "json"),
+        lambda w, r: (f"/api/v1/categories/{w['item'].category_id}/", None, "json"),
+    ),
+    ("PATCH", "/api/v1/categories/{id}/"): (
+        {SA, WA},
+        lambda w, r: (f"/api/v1/categories/{w['item'].category_id}/", {"name": "Laptops"}, "json"),
+    ),
+    ("GET", "/api/v1/categories/{id}/attributes/"): (
+        EVERYONE,
+        lambda w, r: (f"/api/v1/categories/{w['item'].category_id}/attributes/", None, "json"),
+    ),
+    ("POST", "/api/v1/categories/{id}/attributes/"): (
+        {SA, WA},
+        lambda w, r: (
+            f"/api/v1/categories/{w['item'].category_id}/attributes/",
+            {"internal_key": "ram", "name": "RAM", "data_type": "text"},
+            "json",
+        ),
+    ),
+    ("POST", "/api/v1/categories/{id}/attributes/reorder/"): (
+        {SA, WA},
+        lambda w, r: (
+            f"/api/v1/categories/{w['item'].category_id}/attributes/reorder/",
+            {"ids": [_attribute(w).pk]},
+            "json",
+        ),
+    ),
+    ("PATCH", "/api/v1/categories/{id}/attributes/{attribute_id}/"): (
+        {SA, WA},
+        lambda w, r: (
+            f"/api/v1/categories/{w['item'].category_id}/attributes/{_attribute(w).pk}/",
+            {"name": "Renamed"},
+            "json",
+        ),
     ),
     ("GET", "/api/v1/items/"): (EVERYONE, lambda w, r: ("/api/v1/items/", None, "json")),
     ("POST", "/api/v1/items/"): (
         {SA, WA},
-        lambda w, r: ("/api/v1/items/", item_body(w["brand"], name="Matrix New Laptop"), "json"),
+        lambda w, r: ("/api/v1/items/", item_body(), "json"),
+    ),
+    # B13.10, B13.11, B13.12: assignments, adjustments and transfers (matrix M8, M9, M10)
+    ("POST", "/api/v1/assignments/"): (
+        {SA, WA, CW},
+        lambda w, r: (
+            "/api/v1/assignments/",
+            {
+                "branches": [
+                    {"destination_id": w["a"].pk, "lines": [{"item_id": w["item"].pk, "quantity": 1}]}
+                ]
+            },
+            "json",
+        ),
+    ),
+    ("POST", "/api/v1/transfers/"): (
+        {SA, BA},
+        lambda w, r: (
+            "/api/v1/transfers/",
+            {
+                "origin_id": w["a"].pk,
+                "destination_id": w["b"].pk,
+                "lines": [{"item_id": w["item"].pk, "quantity": 1}],
+            },
+            "json",
+        ),
+    ),
+    ("GET", "/api/v1/stock-adjustments/"): (
+        {SA, WA, CW},
+        lambda w, r: ("/api/v1/stock-adjustments/", None, "json"),
+    ),
+    ("POST", "/api/v1/stock-adjustments/"): (
+        {SA, WA, CW},
+        lambda w, r: (
+            "/api/v1/stock-adjustments/",
+            {"reason_type": "found", "reason": "Matrix", "lines": [{"item_id": w["item"].pk, "quantity": 1}]},
+            "json",
+        ),
+    ),
+    ("GET", "/api/v1/stock-adjustments/{id}/"): (
+        {SA, WA, CW},
+        lambda w, r: (_adjustment_url(w), None, "json"),
     ),
     ("GET", "/api/v1/costed-items/"): ({SA, WA}, lambda w, r: ("/api/v1/costed-items/", None, "json")),
     ("GET", "/api/v1/costed-items/{id}/"): (
@@ -185,6 +298,22 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         EVERYONE,
         lambda w, r: (f"/api/v1/items/{w['item'].pk}/branch-availability/", None, "json"),
     ),
+    ("GET", "/api/v1/items/{id}/price-overrides/"): (
+        {SA, WA},
+        lambda w, r: (f"/api/v1/items/{w['item'].pk}/price-overrides/", None, "json"),
+    ),
+    ("PUT", "/api/v1/items/{id}/price-overrides/"): (
+        {SA, WA},
+        lambda w, r: (
+            f"/api/v1/items/{w['item'].pk}/price-overrides/",
+            {"branch_ids": [w["a"].pk], "min_price": "5.00", "max_price": "9.00", "reason": "Matrix"},
+            "json",
+        ),
+    ),
+    ("DELETE", "/api/v1/items/{id}/price-overrides/{branch_id}/"): (
+        {SA, WA},
+        lambda w, r: (_override_url(w), None, "json"),
+    ),
     ("GET", "/api/v1/stock/"): (EVERYONE, lambda w, r: ("/api/v1/stock/", None, "json")),
     ("GET", "/api/v1/stock/movements/"): (EVERYONE, lambda w, r: ("/api/v1/stock/movements/", None, "json")),
     ("GET", "/api/v1/costed-stock/"): ({SA, WA}, lambda w, r: ("/api/v1/costed-stock/", None, "json")),
@@ -193,7 +322,7 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         lambda w, r: ("/api/v1/goods-receipts/", None, "json"),
     ),
     ("POST", "/api/v1/goods-receipts/"): (
-        {SA, WA},
+        {SA, WA, CW},  # M7: central_warehouse acts in every warehouse (D10)
         lambda w, r: (
             "/api/v1/goods-receipts/",
             {
@@ -208,9 +337,12 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         {SA, WA, CW},
         lambda w, r: (f"/api/v1/goods-receipts/{w['grn']}/", None, "json"),
     ),
-    ("GET", "/api/v1/dispatches/"): (EVERYONE, lambda w, r: ("/api/v1/dispatches/", None, "json")),
+    ("GET", "/api/v1/dispatches/"): (  # M6: Front Staff have no dispatch reads
+        {SA, WA, BA, CW},
+        lambda w, r: ("/api/v1/dispatches/", None, "json"),
+    ),
     ("POST", "/api/v1/dispatches/"): (
-        {SA, WA},
+        {SA, WA, CW},  # M9
         lambda w, r: (
             "/api/v1/dispatches/",
             {
@@ -226,11 +358,11 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         lambda w, r: ("/api/v1/dispatches/waiting/", {"branch_id": w["a"].pk} if r == SA else None, "json"),
     ),
     ("GET", "/api/v1/dispatches/{id}/"): (
-        EVERYONE,
+        {SA, WA, BA, CW},
         lambda w, r: (f"/api/v1/dispatches/{w['d1']}/", None, "json"),
     ),
     ("POST", "/api/v1/dispatches/{id}/receive/"): (
-        {SA, BA},  # FS only holds this with the Receive stock grant (own test)
+        {SA, BA},  # M11: the Front Staff grant is retired (own test)
         lambda w, r: (
             f"/api/v1/dispatches/{w['d1']}/receive/",
             {
@@ -254,12 +386,25 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         {SA, WA, BA},
         lambda w, r: ("/api/v1/activity-log/export/", None, "json"),
     ),
+    ("GET", "/api/v1/notifications/"): (EVERYONE, lambda w, r: ("/api/v1/notifications/", None, "json")),
+    ("POST", "/api/v1/notifications/read-all/"): (
+        EVERYONE,
+        lambda w, r: ("/api/v1/notifications/read-all/", {}, "json"),
+    ),
+    ("POST", "/api/v1/notifications/{id}/read/"): (
+        EVERYONE,
+        lambda w, r: (_own_notification(w, r), {}, "json"),
+    ),
     ("GET", "/api/v1/sales/"): ({SA, BA, FS}, lambda w, r: ("/api/v1/sales/", None, "json")),
     ("POST", "/api/v1/sales/"): (
         {SA, BA, FS},
         lambda w, r: (
             "/api/v1/sales/",
-            {"payment_method": "cash", "lines": [{"item_id": w["item"].pk, "quantity": 1}]},
+            {
+                "payment_method": "cash",
+                "customer": {"name": "Ama Mensah", "phone": "0244123456"},
+                "lines": [{"item_id": w["item"].pk, "quantity": 1}],
+            },
             "json",
         ),
     ),
@@ -271,10 +416,66 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         {SA, BA},
         lambda w, r: (f"/api/v1/sales/{w['sale']}/cancel/", {"reason": "Customer changed mind"}, "json"),
     ),
+    ("GET", "/api/v1/sales/{id}/receipts/"): (  # B14.11
+        {SA, BA, FS},
+        lambda w, r: (f"/api/v1/sales/{w['sale']}/receipts/", None, "json"),
+    ),
+    # contract 0.11.0: receipt PDF (B14.13) and the two reports (B14.15, B14.16)
+    ("GET", "/api/v1/receipts/{number}/pdf/"): (
+        {SA, BA, FS},
+        lambda w, r: (f"/api/v1/receipts/{w['receipt']}/pdf/", None, "json"),
+    ),
+    ("GET", "/api/v1/reports/sales/"): (
+        {SA, BA},
+        lambda w, r: ("/api/v1/reports/sales/", {"date_from": "2026-01-01", "date_to": "2026-12-31"}, "json"),
+    ),
+    ("GET", "/api/v1/reports/stock/"): (
+        {SA, WA, BA, CW},
+        lambda w, r: ("/api/v1/reports/stock/", {"date_from": "2026-01-01", "date_to": "2026-12-31"}, "json"),
+    ),
+    # B14.x additions published in contract 0.10.0
+    ("GET", "/api/v1/assignments/"): ({SA, WA, BA, CW}, lambda w, r: ("/api/v1/assignments/", None, "json")),
+    ("GET", "/api/v1/warehouse/summary/"): (
+        {SA, WA, BA, CW},
+        lambda w, r: ("/api/v1/warehouse/summary/", None, "json"),
+    ),
+    ("GET", "/api/v1/stock/branch-reconciliation/"): (
+        {SA, WA, BA, CW},
+        lambda w, r: ("/api/v1/stock/branch-reconciliation/", None, "json"),
+    ),
+    ("POST", "/api/v1/items/bulk-minimum/"): (
+        {SA, WA},
+        lambda w, r: (
+            "/api/v1/items/bulk-minimum/",
+            {"lines": [{"item_id": w["item"].pk, "min_price": "1.00"}], "reason": "Matrix"},
+            "json",
+        ),
+    ),
+    ("GET", "/api/v1/items/missing-minimum/"): (
+        {SA, WA},
+        lambda w, r: ("/api/v1/items/missing-minimum/", None, "json"),
+    ),
+    ("GET", "/api/v1/public/items/"): (EVERYONE, lambda w, r: ("/api/v1/public/items/", None, "json")),
     ("GET", "/api/v1/costed-sales/"): ({SA}, lambda w, r: ("/api/v1/costed-sales/", None, "json")),
     ("GET", "/api/v1/costed-sales/{id}/"): (
         {SA},
         lambda w, r: (f"/api/v1/costed-sales/{w['sale']}/", None, "json"),
+    ),
+    ("GET", "/api/v1/customers/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: ("/api/v1/customers/", None, "json"),
+    ),
+    ("GET", "/api/v1/customers/{id}/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (f"/api/v1/customers/{w['customer']}/", None, "json"),
+    ),
+    ("PATCH", "/api/v1/customers/{id}/"): (
+        {SA, WA},
+        lambda w, r: (f"/api/v1/customers/{w['customer']}/", {"name": "Ama M."}, "json"),
+    ),
+    ("GET", "/api/v1/customers/{id}/sales/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (f"/api/v1/customers/{w['customer']}/sales/", None, "json"),
     ),
     ("POST", "/api/v1/item-imports/"): (
         {SA, WA},
@@ -297,15 +498,13 @@ def w(users: dict[str, Any], locations: dict[str, Any], make_user: Callable[...,
     with an open shortfall, one completed sale at branch A, and a user to administer."""
     from tests.conftest import PASSWORD
 
-    brand = Brand.objects.create(name="HP")
     item = Item.objects.create(
         sku="SKU-MX",
         name="Matrix item",
-        category=Category.objects.get(name="Laptop"),
-        brand=brand,
+        category=factories.category("Laptop"),
         status=ItemStatus.ACTIVE,
     )
-    ItemPrice.objects.create(item=item, selling_price=Decimal("3500.00"))
+    ItemPrice.objects.create(item=item, min_price=Decimal("3500.00"), max_price=Decimal("3500.00"))
     wh, a = locations["wh"], locations["a"]
     sa = client_as(users["sa"])
     assert (
@@ -339,9 +538,15 @@ def w(users: dict[str, Any], locations: dict[str, Any], make_user: Callable[...,
             "lines": [{"line_id": d2["lines"][0]["id"], "qty_received": 1, "qty_accepted": 1}],
         },
     )
-    sale = post("/api/v1/sales/", {"payment_method": "cash", "lines": [{"item_id": item.pk, "quantity": 1}]})
+    sale = post(
+        "/api/v1/sales/",
+        {
+            "payment_method": "cash",
+            "customer": {"name": "Ama Mensah", "phone": "0244123456"},
+            "lines": [{"item_id": item.pk, "quantity": 1}],
+        },
+    )
     return {
-        "brand": brand,
         "item": item,
         "wh": wh,
         "a": a,
@@ -353,6 +558,8 @@ def w(users: dict[str, Any], locations: dict[str, Any], make_user: Callable[...,
         "d1_line": d1["lines"][0]["id"],
         "short_line": done["lines"][0]["id"],
         "sale": sale["id"],
+        "receipt": sale["receipt_number"],
+        "customer": sale["customer"]["id"],
         "password": PASSWORD,
     }
 
@@ -398,13 +605,14 @@ def test_operation_per_role(op: tuple[str, str], role: str, w: dict[str, Any]) -
         assert response.status_code == 403, (op, role, response.status_code, response.content)
         assert response.json()["code"] in ("permission_denied", "wrong_branch")
     anonymous = send(APIClient(), op[0], build(w, role), key=True)
-    if op[1] not in ("/health/", "/api/v1/auth/csrf/"):
+    if op[1] not in ("/health/", "/api/v1/auth/csrf/", "/api/v1/public/items/"):
         assert anonymous.status_code in (401, 403), (op, anonymous.status_code)  # CSRF refusal is also a 403
 
 
 def test_public_operations_work_without_logging_in() -> None:
     assert APIClient().get("/health/").status_code == 200
     assert APIClient().get("/api/v1/auth/csrf/").status_code == 200
+    assert APIClient().get("/api/v1/public/items/").status_code == 200  # B14.17
 
 
 @pytest.mark.parametrize("role", ROLES)
@@ -468,7 +676,8 @@ def test_cors_preflight_for_every_write_path(op: tuple[str, str], spec: Any, set
     assert op[0] in response["Access-Control-Allow-Methods"]
 
 
-def test_front_staff_with_the_receive_stock_grant_can_receive(w: dict[str, Any]) -> None:
+def test_front_staff_with_the_receive_stock_grant_still_cannot_receive(w: dict[str, Any]) -> None:
+    """CR2 (D12, M11): the per-person grant is retired; Front Staff cannot approve or reject a receipt."""
     from roles.models import UserPermission
 
     UserPermission.objects.create(
@@ -476,7 +685,7 @@ def test_front_staff_with_the_receive_stock_grant_can_receive(w: dict[str, Any])
     )
     client = client_for("fs", w)
     built = OPS[("POST", "/api/v1/dispatches/{id}/receive/")][1](w, "fs")
-    assert send(client, "POST", built).status_code == 200
+    assert send(client, "POST", built).status_code == 403
 
 
 # ---- real responses against the published schemas (seed data included: nulls, empty lists) ----------

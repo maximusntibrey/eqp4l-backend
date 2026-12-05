@@ -426,13 +426,14 @@ def test_grant_and_revoke_per_person_permissions_with_audit(users: dict[str, Any
     assert response.status_code == 200
     assert response.json() == {"permissions": ["receive_stock", "manage_prices", "discount"]}
     me = fs.get("/api/v1/auth/me/").json()
-    assert {"dispatches.receive", "prices.manage"} <= set(me["permissions"])  # effective at once
+    # CR2 (D12): the grants are stored and listed, but unlock no action any more
+    assert not {"dispatches.receive", "prices.manage"} & set(me["permissions"])
     assert me["user"]["permissions"] == ["receive_stock", "manage_prices", "discount"]
     assert call(sa, "PUT", url, {"permissions": ["manage_prices"]}).json() == {
         "permissions": ["manage_prices"]
     }
     me = fs.get("/api/v1/auth/me/").json()
-    assert "dispatches.receive" not in me["permissions"] and "prices.manage" in me["permissions"]
+    assert "dispatches.receive" not in me["permissions"] and "prices.manage" not in me["permissions"]
     actions = list(AuditEvent.objects.filter(action__startswith="permission_").order_by("id"))
     assert [(e.action, (e.after_values or e.before_values)["permission"]) for e in actions] == [  # type: ignore[index]
         ("permission_granted", "discount"),
@@ -514,7 +515,7 @@ def test_removing_front_staff_role_revokes_receive_stock_with_audit(
     sa, fs = client_as(users["sa"]), users["fs"]
     call(sa, "PUT", f"{URL}{fs.pk}/permissions/", {"permissions": ["receive_stock"]})
     fs_client = client_as(fs)
-    assert "dispatches.receive" in fs_client.get("/api/v1/auth/me/").json()["permissions"]
+    assert "dispatches.receive" not in fs_client.get("/api/v1/auth/me/").json()["permissions"]  # inert (CR2)
     body = {"roles": ["warehouse_admin"], "permanent_location_id": locations["wh"].pk}
     assert call(sa, "PATCH", f"{URL}{fs.pk}/", body).status_code == 200
     assert not UserPermission.objects.filter(user=fs, revoked_at__isnull=True).exists()

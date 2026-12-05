@@ -16,8 +16,9 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from audit.models import AuditEvent
-from inventory.models import Brand, Category, Item, StockBalance
+from inventory.models import Item, StockBalance
 from stock_ledger.models import Bucket, MovementType, StockMovement
+from tests import factories
 from tests.api import call, client_as
 from tests.test_b3_matrix import CONTRACT, METHODS, props, query_names
 from tests.test_b4_contract import first_schema
@@ -36,12 +37,9 @@ def resolve_url(line_id: int) -> str:
 
 @pytest.fixture
 def items(locations: dict[str, Any]) -> dict[str, Item]:
-    brand = Brand.objects.create(name="HP")
-    cat = Category.objects.get(name="Laptop")
+    cat = factories.category("Laptop")
     return {
-        k: Item.objects.create(
-            sku=f"SKU-{k.upper()}", name=f"Item {k}", category=cat, brand=brand, status="active"
-        )
+        k: Item.objects.create(sku=f"SKU-{k.upper()}", name=f"Item {k}", category=cat, status="active")
         for k in ("x", "y")
     }
 
@@ -325,9 +323,13 @@ def test_activity_log_scope_filters_and_no_cost(
     }  # fmt: skip
     assert "cost" not in str(all_events).lower() and "before" not in str(all_events)
     wa_events = call(wa, "GET", ACTIVITY, {"page_size": 100}).json()["results"]
-    assert wa_events and {e["branch_id"] for e in wa_events} == {locations["wh"].pk}
+    # B14.1: scoped by the ACTING user (the Warehouse Admin's own events, the Branch Admin's own events)
+    wa_events = [e for e in wa_events if e["action"] != "user_login"] or wa_events
+    assert wa_events and {e["user_id"] for e in wa_events} == {users["wa"].pk}
+    assert {e["branch_id"] for e in wa_events} <= {locations["wh"].pk, None}
     ba_events = call(ba, "GET", ACTIVITY, {"page_size": 100}).json()["results"]
-    assert ba_events and {e["branch_id"] for e in ba_events} == {locations["a"].pk}
+    assert ba_events and {e["user_id"] for e in ba_events} == {users["ba"].pk}
+    assert {e["branch_id"] for e in ba_events} <= {locations["a"].pk, None}
     assert {"dispatch_received", "shortfall_resolved"} <= {e["action"] for e in ba_events}
     assert "user_created" not in {e["action"] for e in wa_events + ba_events}  # no-location events: SA only
     assert call(ba, "GET", ACTIVITY, {"branch_id": locations["a"].pk}).status_code == 200
@@ -381,10 +383,10 @@ def test_dashboard_low_stock_and_recent_activity_scoped(
     assert one["low_stock_count"] == 1 and len(one["recent_activity"]) == 0
     wa = call(client_as(users["wa"]), "GET", DASH).json()
     assert [r["location_name"] for r in wa["low_stock"]] == ["Central Warehouse"]
-    assert {e["branch_id"] for e in wa["recent_activity"]} == {locations["wh"].pk}
+    assert wa["recent_activity"] and {e["user_id"] for e in wa["recent_activity"]} == {users["wa"].pk}
     ba = call(client_as(users["ba"]), "GET", DASH).json()
     assert ba["low_stock_count"] == 0 and ba["low_stock"] == []
-    assert ba["recent_activity"] and {e["branch_id"] for e in ba["recent_activity"]} == {locations["a"].pk}
+    assert ba["recent_activity"] and {e["user_id"] for e in ba["recent_activity"]} == {users["ba"].pk}
     assert len(sa["recent_activity"]) <= 10
     assert "cost" not in str(sa).lower()
     assert call(client_as(users["fs"]), "GET", DASH).status_code == 403
@@ -472,3 +474,28 @@ def test_fix49_a_shortfall_at_a_deactivated_location_can_still_be_resolved(
     assert resolve(ba, short["x"], "return_to_sender", 2).status_code == 200
     assert resolve(sa, short["x"], "record_damage", 2).status_code == 200
     assert bal(locations["wh"], items["x"]) == (12, 0, 0) and bal(locations["a"], items["x"])[2] == 2
+
+
+# ---------- B14.4 (CR3, owner decision 2026-12-04): short receipts stay manual ----------
+
+
+def test_b14_4_a_short_receipt_stays_reserved_and_flagged_with_no_auto_return(
+    users: dict[str, Any], locations: Any, items: dict[str, Item], short: Any
+) -> None:
+    assert bal(locations["wh"], items["x"]) == (14, 4, 0)  # the 4 short units stay reserved at the sender
+    assert not DispatchResolution.objects.exists()
+    assert not StockMovement.objects.filter(
+        movement_type__in=[
+            MovementType.RESOLUTION_RETURN,
+            MovementType.RESOLUTION_LOSS,
+            MovementType.RESOLUTION_DAMAGE,
+        ]
+    ).exists()
+    detail = call(client_as(users["wa"]), "GET", f"{TRF}{short['dispatch']['id']}/").json()
+    assert detail["has_open_discrepancy"]
+    rows = call(client_as(users["wa"]), "GET", LIST).json()["results"]
+    assert any(r["status"] == "open" and r["remaining"] == 4 for r in rows)
+    # the manual actions remain the only way out, and still work
+    done = resolve(client_as(users["sa"]), short["x"], "return_to_sender", 4, "found")
+    assert done.status_code == 200 and done.json()["status"] == "resolved"
+    assert bal(locations["wh"], items["x"]) == (14, 0, 0)

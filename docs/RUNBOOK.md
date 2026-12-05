@@ -1,5 +1,7 @@
 # Host-Agnostic Runbook
 
+> Revised for change requests CR1 to CR9. Sections marked planned carry a task ID from the workspace-root `tasks.md` and are not in place yet.
+
 ## Environments
 
 - Local: Docker Compose with debug enabled.
@@ -12,7 +14,55 @@ The deployment target is `main` for both services (verified with the Railway CLI
 
 ## Production release gate
 
-Take a verified database-and-volume backup before loading real data. Railway Trial cannot create backups; use `scripts/backup.sh` / `scripts/backup.ps1` against the hosted database until a Railway backup is available.
+Take a verified database-and-volume backup before loading real data and before every production deployment or migration. Railway Trial cannot create backups; use `scripts/backup.sh` / `scripts/backup.ps1` against the hosted database until a Railway backup is available.
+
+## Backup before migrate and the migration approval gate
+
+Verified state: production was set to `AUTO_MIGRATE=True`, so every deploy of `main` migrates automatically, and hosted backups are not in place (only local scripts). The code default is off and the gated job exists (O3.6), but until the owner switches the production variable to `False`, do not merge a release containing a destructive migration to `main`.
+
+Procedure for any release that migrates (planned O3.6, O3.7, O3.8; owner approval B11.5):
+
+1. Confirm what production runs: migration head (is inventory 0007 applied?), Postgres version, volume path (O3.3). Record it in `docs/DEPLOYMENT_LOG.md`.
+2. Take a verified backup of the database and the media volume (`scripts/backup.ps1` until the hosted backup exists, O3.7).
+3. Rehearse on a throwaway restore of that dump: run the migrations, compare counts before and after, time it, prove the rollback (O3.8). For CR1 this is inventory 0003 to 0007 and the later brand move; the price-range backfill (B12.7) and sale-line snapshot backfill (B13.8) follow the same rule.
+4. Owner reads the dry-run report and approves in writing (B11.5). Without approval no run.
+5. Set `AUTO_MIGRATE=False` on the production service (owner action) and run the migration from the gated job `scripts/migrate-gated.sh` after step 2 (O3.6; see `docs/RAILWAY.md`). It refuses without `MIGRATE_BACKUP_ID`, `MIGRATE_APPROVED_BY` and `MIGRATE_CONFIRM=I-HAVE-A-VERIFIED-BACKUP`. Run it first with `MIGRATE_DRY_RUN=1`, then with `MIGRATE_TARGET="inventory 0007"` style targets so the destructive 0007 column drop is released separately, after the earlier steps are verified (B11.6).
+6. Smoke test, then record the backup id and the result in the deployment log (the job prints the row to paste).
+
+### Production facts check (O3.3, read-only, needs owner go-ahead)
+
+Inside the production service's one-off shell run `bash scripts/verify-prod-state.sh`. It writes nothing: it prints the commit, the `AUTO_MIGRATE`/`DEBUG`/`MEDIA_ROOT` values, the migration state per app (is inventory 0007 applied?), the unapplied plan, the Postgres version and whether `MEDIA_ROOT` sits on a separate mount. Paste the output into `docs/DEPLOYMENT_LOG.md`; each mismatch with the docs becomes a task.
+
+### Migration rehearsal on a restored copy (O3.8)
+
+```
+docker compose up -d db
+bash scripts/migration-rehearsal.sh backups/<dump>.dump [report_dir]
+```
+
+It restores the dump into a throwaway database on the local compose `db` (refuses any other target), records row counts per table, runs `migrate inventory 0007` and then the rest, times each stage, diffs counts after each stage, tries the reverse migration (informational: a column drop cannot return data) and finally proves the real rollback: rebuild the throwaway database from the dump and require identical counts. The report folder (default `backups/rehearsal-<stamp>/`) holds `before.tsv`, `after-*.tsv`, `diff-*.txt`, `heads-*.txt`, `timings.txt` and the migrate logs. The scratch database is always dropped. Knobs: `REHEARSAL_STAGE1`, `REHEARSAL_FULL`, `REHEARSAL_REVERSE`. The dump must be an old one (inventory before 0003) to exercise 0003-0007. The production-copy run is blocked until the hosted backup exists (O3.7) and the owner approves (B11.5); never point it at a hosted database.
+
+### Local upgrade from PostgreSQL 16 to 18
+
+Local compose, CI and the rehearsal use `postgres:18` (production is 18.7). The official image from 18 onward stores data in `/var/lib/postgresql/18/docker` and declares its volume at `/var/lib/postgresql` (not `/var/lib/postgresql/data`); a PG16 data directory cannot be opened by PG18. Compose therefore uses a new named volume `pgdata18` mounted at `/var/lib/postgresql`; the old `pgdata` volume is never touched by the new file. To keep local data (run from this folder, before starting the new db; the old PG16 container must still be running or be started from the old compose file):
+
+1. Dump from the old container: `docker compose exec -T db pg_dump -U eqp4l -Fc eqp4l > backups/pg16-local.dump` (use your `POSTGRES_USER`/`POSTGRES_DB`; `scripts/backup.sh` / `scripts/backup.ps1` also work). Check the file is not empty.
+2. Stop the old container: `docker compose stop db` (this keeps the `pgdata` volume).
+3. Pull the new compose file (image `postgres:18`, volume `pgdata18`) and start only the db: `docker compose up -d db`. It initialises an empty PG18 database.
+4. Restore: `docker compose exec -T db pg_restore -U eqp4l -d eqp4l --no-owner --clean --if-exists < backups/pg16-local.dump`, then `docker compose up -d`.
+5. Verify (`/health/`, log in, row counts). Only after that may the owner delete the old volume (`docker volume rm <project>_pgdata`). Nothing here requires `docker compose down -v`; never run it before the dump is verified. If you do not need the old data, `docker compose up` simply starts an empty seeded PG18 database.
+
+## Scheduler (planned, O3.11)
+
+Scheduled reports (daily, weekly, monthly) run from a Railway cron service that calls a Django management command; there is no broker (D15). The time zone Africa/Accra is set explicitly. Runs are logged, protected by an overlap lock, idempotent (a rerun creates no duplicate report) and catch up a missed run. Check the run log and the heartbeat alert when reports are missing.
+
+## Report and receipt file storage and retention (planned, O3.12)
+
+Generated reports and receipt PDFs are stored privately and durably, are included in the backups, are never served statically, and are downloaded only through the permission-checked API. Each file has a checksum, verified on download, and is immutable. A retention job removes files past the retention period. The period is an owner decision and is UNKNOWN until decided. Customer-detail retention follows D17 (placeholder pending owner and legal confirmation).
+
+## Alerts and email (planned, O3.13, O3.14)
+
+Alerts: Sentry DSN on backend and frontend (not set today), an alert rule for failed scheduled runs and failed email sends, a scheduler heartbeat, and an alert channel beyond the repository owner's email. Receipt email needs a provider, a verified sending domain (SPF, DKIM, DMARC) and `EMAIL_*` settings in the secret store; failures are logged and alerted. No receipt, report or customer data goes into logs or Sentry.
 
 ## Staging
 
@@ -40,7 +90,7 @@ Local archives are retained for the whole project. Configure the production data
 
 ## Restore
 
-Restore is only to a throwaway database. Use `scripts/restore-test.sh` from Bash or the documented Docker commands in `scripts/restore-test.sh`.
+Restore is only to a throwaway database. Use `scripts/restore-test.sh` from Bash or the documented Docker commands in `scripts/restore-test.sh`. A hosted restore test (latest production dump and media into a throwaway database, then smoke test and a logged restore time) is planned (O3.9); only the local restore has been rehearsed.
 
 ## Rollback
 
@@ -61,6 +111,10 @@ python scripts/api-smoke.py --base https://staging.example --origin https://fron
 ```
 
 Options: `--base` (default `http://localhost:8000`), `--origin` (default `http://localhost:5173`), `--login`, `--password` (or `API_SMOKE_PASSWORD`). The writes are real rows: run it against a local or staging stack, never production. `tests/test_api_matrix.py` is the pytest twin: every operation in `openapi.yaml` for every role, the Idempotency-Key rules, the CORS preflight of every write path and every GET response checked against its published schema.
+
+## Proxy count and rate limits
+
+`NUM_PROXIES` (default 0), `THROTTLE_AUTH` (`20/min`), `THROTTLE_WRITES` (`240/min`) and `THROTTLE_PUBLIC` (`60/min`) are read from the environment (`config/settings.py`). Behind Railway the proxy count should be 1 so lockout, throttles and audit use the real client address; setting `NUM_PROXIES=1` on Railway needs the owner's go-ahead (nothing has been changed on Railway). If users report "too many requests" behind the proxy, check `NUM_PROXIES` first; to loosen a limit, raise the number, never set it to 0.
 
 ## Monitoring
 

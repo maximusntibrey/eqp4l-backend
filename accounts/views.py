@@ -23,6 +23,7 @@ from accounts.serializers import (
     MeSerializer,
     PasswordChangeRequestSerializer,
 )
+from config.throttling import AuthRateThrottle
 
 ERROR = OpenApiResponse(ErrorSerializer)
 
@@ -42,6 +43,7 @@ class CsrfView(APIView):
 class LoginView(APIView):
     authentication_classes: list[Any] = []
     permission_classes = [AllowAny]
+    throttle_classes = [AuthRateThrottle]  # B13.3: 429 with Retry-After per client address
 
     @extend_schema(
         operation_id="authLogin",
@@ -78,6 +80,7 @@ class MeView(APIView):
 
 class PasswordView(APIView):
     permission_classes = [IsActiveAccount]
+    throttle_classes = [AuthRateThrottle]
 
     @extend_schema(
         operation_id="authChangePassword",

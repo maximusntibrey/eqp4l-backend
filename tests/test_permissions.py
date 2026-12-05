@@ -36,14 +36,14 @@ EXPECTED: dict[str, set[str]] = {
     "items.view": {SA, WA, BA, FS, CW},  # 13
     "items.manage": {SA, WA},  # 15, 17, 18, 43
     "items.view_cost": {SA, WA},  # 14
-    "prices.manage": {SA},  # 16 (others only with the Manage prices grant)
+    "prices.manage": {SA, WA},  # 16, M2 (CR2: by role; the per-person grant is retired)
     "stock.view": {SA, WA, BA, FS, CW},  # 21
     "stock.lookup_other_branches": {SA, WA, BA, FS, CW},  # 22
-    "goods_receipts.manage": {SA, WA},  # 25, 27
-    "dispatches.create": {SA, WA},  # 28
-    "dispatches.view": {SA, WA, BA, FS, CW},  # 29
+    "goods_receipts.manage": {SA, WA, CW},  # 25, 27, M7 (CW: every warehouse, D10)
+    "dispatches.create": {SA, WA, CW},  # 28, M9
+    "dispatches.view": {SA, WA, BA, CW},  # 29, M6 (FS 403)
     "dispatches.waiting": {SA, BA, FS},  # 30
-    "dispatches.receive": {SA, BA},  # 31 (FS only with the Receive stock grant)
+    "dispatches.receive": {SA, BA},  # 31, M11 (the FS grant is retired)
     "sales.record": {SA, BA, FS},  # 36, 44
     "activity.view": {SA, WA, BA},  # 41, 45
     "find.use": {SA, WA, BA, FS, CW},  # 13, 22, 46
@@ -53,6 +53,20 @@ EXPECTED: dict[str, set[str]] = {
     "shortfalls.resolve": {SA, WA, BA},  # 33-35
     "design_system.view": {SA},  # 50
     "goods_receipts.view": {SA, WA, CW},  # 27 (0.8.0)
+    # B12.1 (CR2 rows M4 to M20, notifications): tests/test_cr2_matrix.py checks every cell against the table
+    "prices.view_all_ranges": {SA, WA},  # M4
+    "warehouse.view": {SA, WA, BA, CW},  # M6 (BA: own branch's assignments)
+    "warehouse.adjust": {SA, WA, CW},  # M8
+    "transfers.branch_to_branch": {SA, BA},  # M10
+    "receipts.download": {SA, BA, FS},  # M14
+    "reports.sales": {SA, BA},  # M16
+    "reports.stock": {SA, WA, BA, CW},  # M17
+    "price_requests.submit": {BA},  # M18
+    "price_requests.decide": {SA, WA},  # M19
+    "price_requests.view": {SA, WA, BA},  # M20
+    "notifications.view": {SA, WA, BA, FS, CW},  # B12.10
+    "customers.view": {SA, WA, BA, FS},  # M25 (B13.18): BA and FS see their own branch's customers
+    "customers.edit": {SA, WA},  # M26
 }
 MENUS = {
     FS: ["Sell", "Find", "Stock", "Receive", "Sales"],
@@ -64,7 +78,7 @@ MENUS = {
 
 
 def test_expected_matrix_covers_every_action() -> None:
-    assert set(EXPECTED) == set(ACTIONS) and len(ACTIONS) == 25
+    assert set(EXPECTED) == set(ACTIONS) and len(ACTIONS) == 38
 
 
 def test_effective_actions_match_the_permission_table_for_every_role(users: dict[str, Any]) -> None:
@@ -73,7 +87,9 @@ def test_effective_actions_match_the_permission_table_for_every_role(users: dict
         assert set(effective_actions(users[key])) == allowed, role
         for action in ACTIONS:
             assert has_action(users[key], action) == (action in allowed), (role, action)
-    assert effective_actions(users["sa"]) == ACTIONS  # contract order
+    assert effective_actions(users["sa"]) == [
+        a for a in ACTIONS if a != "price_requests.submit"
+    ]  # M18: BA only
 
 
 @pytest.mark.parametrize("action", ACTIONS)
@@ -129,22 +145,23 @@ def grant(user: User, permission: str, by: User) -> UserPermission:
     return UserPermission.objects.create(user=user, permission=permission, granted_by=by)
 
 
-def test_receive_stock_grant_unlocks_receiving_for_front_staff(users: dict[str, Any]) -> None:
+def test_receive_stock_grant_no_longer_unlocks_receiving_for_front_staff(users: dict[str, Any]) -> None:
+    """CR2 (D12, M11): the grant is retired; receipt approval is SA and the receiving BA only."""
     assert not has_action(users["fs"], "dispatches.receive")
     grant(users["fs"], "receive_stock", users["sa"])
-    assert has_action(users["fs"], "dispatches.receive")
+    assert not has_action(users["fs"], "dispatches.receive")
     assert not has_action(users["fs"], "dispatches.create") and not has_action(users["fs"], "prices.manage")
 
 
-def test_manage_prices_grant_works_for_any_role_and_revoke_removes_it(users: dict[str, Any]) -> None:
-    for key in ("wa", "ba", "fs"):
+def test_manage_prices_grant_is_inert_and_revoke_leaves_the_rows(users: dict[str, Any]) -> None:
+    assert has_action(users["wa"], "prices.manage")  # WA holds the range action by role (M2)
+    for key in ("ba", "fs"):
         assert not has_action(users[key], "prices.manage")
         row = grant(users[key], "manage_prices", users["sa"])
-        assert has_action(users[key], "prices.manage")
+        assert not has_action(users[key], "prices.manage")  # BA and FS cannot hold it through a grant
         row.revoked_at, row.revoked_by = timezone.now(), users["sa"]
         row.save()
-        assert not has_action(users[key], "prices.manage")  # revoked rows are kept but ignored
-    assert UserPermission.objects.count() == 3
+    assert UserPermission.objects.count() == 2
 
 
 def test_discount_grant_has_no_mvp_action_and_a_grant_never_widens_branch_scope(
@@ -153,7 +170,7 @@ def test_discount_grant_has_no_mvp_action_and_a_grant_never_widens_branch_scope(
     before = effective_actions(users["fs"])
     grant(users["fs"], "discount", users["sa"])
     grant(users["fs"], "receive_stock", users["sa"])
-    assert set(effective_actions(users["fs"])) - set(before) == {"dispatches.receive"}
+    assert effective_actions(users["fs"]) == before
     assert not can_act_in(users["fs"], locations["a"], {})  # no working branch chosen: still no branch
 
 
@@ -176,7 +193,11 @@ def test_branch_rules_for_every_role(users: dict[str, Any], locations: dict[str,
     assert [can_act_in(users["wa"], loc, {}) for loc in (wh, a, b)] == [True, False, False]
     assert [can_act_in(users["ba"], loc, {}) for loc in (wh, a, b)] == [False, True, False]
     assert [can_act_in(users["fs"], loc, {}) for loc in (wh, a, b)] == [False, False, False]
-    assert [can_act_in(users["cw"], loc, {}) for loc in (wh, a, b)] == [False, False, False]  # read-only role
+    assert [can_act_in(users["cw"], loc, {}) for loc in (wh, a, b)] == [
+        True,
+        False,
+        False,
+    ]  # D10: warehouses only
     chosen = {"working_branch_id": b.pk}
     assert [can_act_in(users["fs"], loc, chosen) for loc in (wh, a, b)] == [False, False, True]
     # BA and WA cannot be redirected by a session value
@@ -240,18 +261,20 @@ def test_me_returns_roles_permissions_and_menu_per_role(key: str, users: dict[st
     assert [m["label"] for m in body["menu"]] == MENUS[role] and len(body["menu"]) <= 5
     # OQ-23/OQ-25: Home tiles are kept out of the 5-item menu; WA and BA get an Activity tile
     assert [m["label"] for m in body["home_links"]] == {
-        SA: ["Activity", "Shortfalls", "Sell", "Find", "Receive", "Sales"],  # SA, BA menus are full
-        WA: ["Activity", "Shortfalls"],
+        SA: ["Activity", "Shortfalls", "Sell", "Find", "Receive", "Sales", "Categories"],  # SA, BA menus full
+        WA: ["Activity", "Shortfalls", "Categories"],  # B12.7: SA and WA manage categories
         BA: ["Activity", "Shortfalls", "Sales"],
         FS: [],
         CW: [],
     }[role]
     assert ("activity.view" in body["permissions"]) == (role not in (FS, CW))
     assert ("shortfalls.resolve" in body["permissions"]) == (role not in (FS, CW))
+    assert "notifications.view" in body["permissions"]
     assert ("design_system.view" in body["permissions"]) == (role == SA)  # DP.1: Super Admin only
     tiles = {m["key"] for m in body["home_links"]}  # FQ-16: a tile only for the holder of its action
     assert ("activity" in tiles) == ("activity.view" in body["permissions"])
     assert ("shortfalls" in tiles) == ("shortfalls.resolve" in body["permissions"])
+    assert ("categories" in tiles) == ("items.manage" in body["permissions"]) == (role in (SA, WA))  # B12.7
     assert len(tiles) == len(body["home_links"])  # no duplicates
     assert all(
         set(m) == {"key", "label", "path"} and m["path"].startswith("/")
@@ -288,7 +311,10 @@ def test_me_shows_per_person_grants_and_effective_permissions(users: dict[str, A
     client = APIClient()
     login(client, users["fs"])
     body = client.get("/api/v1/auth/me/").json()
-    assert body["user"]["permissions"] == ["receive_stock"] and "dispatches.receive" in body["permissions"]
+    # the stored grant is still listed (it can be revoked) but unlocks nothing (CR2, D12)
+    assert (
+        body["user"]["permissions"] == ["receive_stock"] and "dispatches.receive" not in body["permissions"]
+    )
 
 
 def test_me_for_a_multi_role_user_uses_the_highest_role(

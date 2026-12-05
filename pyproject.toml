@@ -23,7 +23,7 @@ disallow_untyped_defs = true
 exclude = ["migrations/"]
 
 [[tool.mypy.overrides]]
-module = ["environ"]
+module = ["environ", "reportlab", "reportlab.*", "xlsxwriter"]  # pure-Python libraries without type stubs
 ignore_missing_imports = true
 
 [tool.django-stubs]

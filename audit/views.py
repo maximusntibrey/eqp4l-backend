@@ -1,4 +1,5 @@
-"""Activity log API (B7.2): GET /activity-log/ (table rows 41, 45). Read-only, no cost."""
+"""Activity log API (B7.2, B14.1): GET /activity-log/ (table rows 41, 45; matrix M21). Read-only for every
+role, scoped by the acting user in the query (audit.queries), no cost."""
 
 import csv
 from datetime import date, datetime, time, timedelta
@@ -18,7 +19,8 @@ from rest_framework.views import APIView
 from accounts.models import User
 from accounts.serializers import ErrorSerializer
 from audit.models import AuditEvent
-from audit.queries import scoped_events
+from audit.queries import scoped_events, with_role
+from roles.constants import ROLE_PRIORITY
 from roles.permissions import action_permissions
 
 ERROR = OpenApiResponse(ErrorSerializer)
@@ -65,6 +67,7 @@ class ActivityQuerySerializer(serializers.Serializer[object]):
     user_id = serializers.IntegerField(required=False, min_value=1)
     branch_id = serializers.IntegerField(required=False, min_value=1)
     action = serializers.CharField(required=False, max_length=60)
+    role = serializers.ChoiceField(choices=ROLE_PRIORITY, required=False)  # the acting user's role (job type)
     target_type = serializers.CharField(required=False, max_length=40)  # the module / entity type
     search = serializers.CharField(required=False, max_length=100)
     ordering = serializers.ChoiceField(choices=ORDERING_CHOICES, required=False)
@@ -95,6 +98,8 @@ def filtered_events(request: Request) -> QuerySet[AuditEvent]:
         qs = qs.filter(actor_id=params["user_id"])
     if "action" in params:
         qs = qs.filter(action=params["action"])
+    if "role" in params:
+        qs = qs.filter(with_role(params["role"]))
     if "target_type" in params:
         qs = qs.filter(target_type=params["target_type"])
     if "search" in params:

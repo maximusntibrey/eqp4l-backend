@@ -2,7 +2,7 @@
 
 Items start as Draft; Draft -> Active needs the image and every required field; Active -> Discontinued is
 final. Cost is never read here: it lives in ItemCost and only the cost serializers touch it. Audit events:
-item_created, item_updated, item_status_changed, item_image_set, brand_created, brand_updated.
+item_created, item_updated, item_status_changed, item_image_set, price_range_changed.
 """
 
 import re
@@ -13,7 +13,7 @@ from typing import Any
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.db import IntegrityError, transaction
-from django.db.models import Q, QuerySet
+from django.db.models import QuerySet
 from django.http import HttpRequest
 from PIL import Image, UnidentifiedImageError
 from rest_framework.exceptions import ValidationError
@@ -21,8 +21,10 @@ from rest_framework.exceptions import ValidationError
 from accounts.models import LoginIdSequence, User
 from audit.services import record_event
 from config.errors import ApiError
-from inventory.catalog import KEY_SPECS, FieldDef
-from inventory.models import Brand, Category, Item, ItemPrice, ItemStatus, Subtype
+from inventory.category_services import derive_item_name, missing_required, validate_attribute_values
+from inventory.item_search import apply_attribute_filters, text_search
+from inventory.models import Category, Item, ItemPrice, ItemStatus
+from inventory.pricing import audit_base_range_change, resolve_base_range, save_base_range
 from roles.permissions import require_action
 from roles.services import active_role
 from sales.models import SaleLine
@@ -30,10 +32,9 @@ from stock_ledger.models import StockMovement
 from transfers.models import DispatchLine
 from warehouse.models import GoodsReceiptLine
 
-REQUIRED_ON_CREATE = ("name", "category_id", "subtype_id", "brand_id", "model_name", "mpn", "condition")
+REQUIRED_ON_CREATE = ("category_id",)  # B13.21: no name; the brand is an ordinary attribute (B14.3)
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 IMAGE_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
-_TEXT_MAX = 200
 
 
 def money(value: Decimal | None) -> str | None:
@@ -58,47 +59,46 @@ def _audit(request: HttpRequest, actor: User, action: str, item: Item, **values:
 
 
 def snapshot(item: Item) -> dict[str, Any]:
-    price = ItemPrice.objects.filter(item=item).values_list("selling_price", flat=True).first()
+    price = ItemPrice.objects.filter(item=item).values_list("min_price", "max_price").first()
     return {
         "sku": item.sku,
         "name": item.name,
         "category_id": item.category_id,
-        "subtype_id": item.subtype_id,
-        "brand_id": item.brand_id,
-        "model_name": item.model_name,
-        "mpn": item.mpn,
         "description": item.description,
-        "condition": item.condition,
-        "grade": item.grade,
         "status": item.status,
-        "key_specs": item.key_specs,
+        "dynamic_attributes": item.dynamic_attributes,
         "show_on_website": item.show_on_website,
         "search_keywords": item.search_keywords,
-        "selling_price": money(price),
+        "min_price": money(price[0]) if price else None,
+        "max_price": money(price[1]) if price else None,
     }
+
+
+def _audit_price_change(
+    request: HttpRequest, actor: User, item: Item, before: dict[str, Any] | None, after: dict[str, Any]
+) -> None:
+    """B14.6 (CR6, CR4): one event whenever the base range changes (who, item, old and new range)."""
+    old = None if before is None else (before["min_price"], before["max_price"])
+    audit_base_range_change(request, actor, item, old, (after["min_price"], after["max_price"]))
 
 
 # ---- queries --------------------------------------------------------------------------------------------
 
 
 def item_queryset() -> QuerySet[Item]:
-    return Item.objects.select_related("brand", "price", "cost").order_by("id")
+    return Item.objects.select_related("price", "cost").order_by("id")
 
 
-def search_items(params: dict[str, Any]) -> QuerySet[Item]:
+def search_items(params: dict[str, Any], query: Any = None) -> QuerySet[Item]:
+    """Text, status, category and attribute filters (item_search); `query` is the raw query string."""
     qs = item_queryset()
     if params.get("q"):
-        q = params["q"].strip()
-        qs = qs.filter(
-            Q(name__icontains=q)
-            | Q(sku__icontains=q)
-            | Q(brand__name__icontains=q)
-            | Q(model_name__icontains=q)
-            | Q(mpn__icontains=q)
-        )
-    for field in ("status", "category_id", "brand_id", "condition"):
+        qs = text_search(qs, params["q"])
+    for field in ("status", "category_id"):
         if params.get(field) not in (None, ""):
             qs = qs.filter(**{field: params[field]})
+    if query is not None:
+        qs = apply_attribute_filters(qs, query, params.get("category_id"))
     return qs
 
 
@@ -113,77 +113,26 @@ def item_in_use(item: Item) -> bool:
 # ---- validation -----------------------------------------------------------------------------------------
 
 
-def _check_spec(definition: FieldDef, value: Any) -> Any:
-    kind = definition.type
-    if kind == "integer" and isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-        return value
-    if kind == "boolean" and isinstance(value, bool):
-        return value
-    if kind == "text" and isinstance(value, str) and value.strip():
-        if len(value.strip()) <= _TEXT_MAX:
-            return value.strip()
-        raise ValueError(f"Use at most {_TEXT_MAX} characters.")
-    if kind == "choice" and value in definition.choices:
-        return value
-    if kind == "decimal" and not isinstance(value, bool) and isinstance(value, (int, float, str)):
-        try:
-            number = Decimal(str(value))
-        except ArithmeticError:
-            raise ValueError("Enter a number.") from None
-        if number.is_finite() and number >= 0:
-            return str(number)  # JSON keeps it exact as text
-    raise ValueError("Choose one of the listed values." if kind == "choice" else f"Enter a valid {kind}.")
-
-
-def validate_key_specs(category_name: str, specs: Any) -> dict[str, Any]:
-    """Unknown keys and wrong types are refused; empty values are dropped. Required-ness is for activation."""
-    if not isinstance(specs, dict):
-        raise ValidationError({"key_specs": ["Send the key specs as an object."]})
-    definitions = {d.key: d for d in KEY_SPECS.get(category_name, [])}
-    errors: dict[str, list[str]] = {}
-    clean: dict[str, Any] = {}
-    for key, value in specs.items():
-        if key not in definitions:
-            errors[key] = ["This is not a key spec of this category."]
-        elif value is None or value == "":
-            continue
-        else:
-            try:
-                clean[key] = _check_spec(definitions[key], value)
-            except ValueError as exc:
-                errors[key] = [str(exc)]
-    if errors:
-        raise ValidationError({"key_specs": errors})
-    return clean
-
-
 def _clean(data: dict[str, Any], item: Item | None) -> dict[str, Any]:
     """Resolve and check references and key specs; returns the model fields to set."""
-    changes = {k: v for k, v in data.items() if k not in ("selling_price", "key_specs")}
+    skipped = ("min_price", "max_price", "dynamic_attributes")
+    changes = {k: v for k, v in data.items() if k not in skipped}
     category = item.category if item else None
     if "category_id" in changes:
         category = Category.objects.filter(pk=changes.pop("category_id")).first()
         if category is None:
             raise ApiError(400, "validation_error", "Choose a category.", "category_id")
+        if not category.is_active and (item is None or item.category_id != category.pk):
+            raise ApiError(400, "validation_error", "Choose an active category.", "category_id")
         changes["category"] = category
     if category is None:
         raise ApiError(400, "validation_error", "Choose a category.", "category_id")
-    # An imported or seeded item may have no sub-type: editing it must not force one (PATCH was 400).
-    keep_empty = item is not None and "subtype_id" not in changes and item.subtype_id is None
-    subtype_id = changes.pop("subtype_id", item.subtype_id if item else None)
-    subtype = None if keep_empty else Subtype.objects.filter(pk=subtype_id, category=category).first()
-    if subtype is None and not keep_empty:
-        raise ApiError(
-            400, "validation_error", "Choose a sub-type that belongs to the category.", "subtype_id"
+    if "dynamic_attributes" in data or item is None or category != item.category:
+        # a category change drops the old values: they belong to another schema
+        same = item is not None and category == item.category
+        changes["dynamic_attributes"] = validate_attribute_values(
+            category, data.get("dynamic_attributes", {}), item.dynamic_attributes if same and item else None
         )
-    changes["subtype"] = subtype
-    if "brand_id" in changes:
-        brand = Brand.objects.filter(pk=changes.pop("brand_id")).first()
-        if brand is None or (not brand.is_active and (item is None or item.brand_id != brand.pk)):
-            raise ApiError(400, "validation_error", "Choose an active brand.", "brand_id")
-        changes["brand"] = brand
-    if "key_specs" in data or item is None or category != item.category:
-        changes["key_specs"] = validate_key_specs(category.name, data.get("key_specs", {}))
     if "sku" in changes:
         sku = changes["sku"].strip()
         clash = Item.objects.filter(sku__iexact=sku)
@@ -196,16 +145,16 @@ def _clean(data: dict[str, Any], item: Item | None) -> dict[str, Any]:
 
 
 def duplicate_warnings(item: Item) -> list[dict[str, Any]]:
-    """Near-identical name and model (letters and digits only, any case). Never blocks."""
+    """Near-identical name in the same category (letters and digits only, any case). Never blocks."""
 
     def norm(text: str) -> str:
         return re.sub(r"[^a-z0-9]", "", text.lower())
 
-    twins = Item.objects.filter(model_name__iexact=item.model_name).exclude(pk=item.pk)
+    twins = Item.objects.filter(category_id=item.category_id).exclude(pk=item.pk)
     return [
         {
             "code": "duplicate_name_model",
-            "message": f"{other.sku} has the same name and model.",
+            "message": f"{other.sku} has the same name.",
             "item_id": other.pk,
         }
         for other in twins
@@ -225,9 +174,8 @@ def _next_sku() -> str:
             return sku
 
 
-def _set_price(item: Item, price: Decimal | None, actor: User) -> None:
-    if price is not None:
-        ItemPrice.objects.update_or_create(item=item, defaults={"selling_price": price, "updated_by": actor})
+def _sets_price(data: dict[str, Any]) -> bool:
+    return "min_price" in data or "max_price" in data
 
 
 # ---- item operations ------------------------------------------------------------------------------------
@@ -235,8 +183,8 @@ def _set_price(item: Item, price: Decimal | None, actor: User) -> None:
 
 def create_item(request: HttpRequest, actor: User, data: dict[str, Any]) -> tuple[Item, list[dict[str, Any]]]:
     require_action(actor, "items.manage")
-    if "selling_price" in data:
-        require_action(actor, "prices.manage")  # row 16: SA or a Manage prices holder
+    if _sets_price(data):
+        require_action(actor, "prices.manage")  # M2: SA and WA by role
     for field in REQUIRED_ON_CREATE:
         if field not in data:
             raise ApiError(400, "validation_error", "This field is required.", field)
@@ -244,9 +192,12 @@ def create_item(request: HttpRequest, actor: User, data: dict[str, Any]) -> tupl
         with transaction.atomic():
             fields = _clean(data, None)
             fields["sku"] = fields.get("sku") or _next_sku()
+            fields["name"] = derive_item_name(fields["category"], fields["dynamic_attributes"], fields["sku"])
             item = Item.objects.create(status=ItemStatus.DRAFT, created_by=actor, updated_by=actor, **fields)
-            _set_price(item, data.get("selling_price"), actor)
+            save_base_range(item, resolve_base_range(data, None), actor)
             _audit(request, actor, "item_created", item, after=snapshot(item))
+            if _sets_price(data):
+                _audit_price_change(request, actor, item, None, snapshot(item))
     except IntegrityError:  # a concurrent create took the SKU first
         raise ApiError(409, "conflict", "That SKU is already in use.", "sku") from None
     return item, duplicate_warnings(item)
@@ -263,7 +214,7 @@ def update_item(
     request: HttpRequest, actor: User, item_id: int, data: dict[str, Any]
 ) -> tuple[Item, list[dict[str, Any]]]:
     require_action(actor, "items.manage")
-    if "selling_price" in data:
+    if _sets_price(data):
         require_action(actor, "prices.manage")
     try:
         with transaction.atomic():
@@ -274,12 +225,18 @@ def update_item(
             fields = _clean(data, item)
             if fields.get("sku", item.sku) != item.sku and item_in_use(item):
                 raise ApiError(400, "validation_error", "The SKU cannot change once the item is used.", "sku")
+            fields["name"] = derive_item_name(
+                fields.get("category", item.category),
+                fields.get("dynamic_attributes", item.dynamic_attributes),
+                fields.get("sku", item.sku),
+            )
             for name, value in fields.items():
                 setattr(item, name, value)
             item.updated_by = actor
             item.save()
-            _set_price(item, data.get("selling_price"), actor)
+            save_base_range(item, resolve_base_range(data, item), actor)
             _audit(request, actor, "item_updated", item, before=before, after=snapshot(item))
+            _audit_price_change(request, actor, item, before, snapshot(item))
     except IntegrityError:
         raise ApiError(409, "conflict", "That SKU is already in use.", "sku") from None
     return item, duplicate_warnings(item)
@@ -305,13 +262,9 @@ def _require_complete(item: Item) -> None:
     errors: dict[str, Any] = {}
     if not item.image:
         errors["image"] = ["Upload the item image first."]
-    missing = {
-        d.key: ["This spec is needed to activate the item."]
-        for d in KEY_SPECS.get(item.category.name, [])
-        if d.required and d.key not in item.key_specs
-    }
-    if missing:
-        errors["key_specs"] = missing
+    absent = missing_required(item.category, item.dynamic_attributes)
+    if absent:
+        errors["dynamic_attributes"] = absent
     if errors:
         raise ValidationError(errors)
 
@@ -348,48 +301,3 @@ def store_image(request: HttpRequest, actor: User, item_id: int, upload: Any) ->
             default_storage.delete(name)  # the transaction rolls back, so the new file must not outlive it
             raise
     return item
-
-
-# ---- brands ---------------------------------------------------------------------------------------------
-
-
-def _brand_values(brand: Brand) -> dict[str, Any]:
-    return {"name": brand.name, "is_active": brand.is_active}
-
-
-def save_brand(request: HttpRequest, actor: User, data: dict[str, Any], brand: Brand | None = None) -> Brand:
-    """Create (name required) or update a brand (rename, deactivate, reactivate). Never deleted (OQ-20)."""
-    require_action(actor, "items.manage")
-    if brand is None and "name" not in data:
-        raise ApiError(400, "validation_error", "Enter a name.", "name")
-    if not data:
-        raise ApiError(400, "validation_error", "Send a name or is_active to change.")
-    if "name" in data:
-        clash = Brand.objects.filter(name__iexact=data["name"])
-        if brand is not None:
-            clash = clash.exclude(pk=brand.pk)
-        if clash.exists():
-            raise ApiError(400, "validation_error", "That brand already exists.", "name")
-    try:
-        with transaction.atomic():
-            before = _brand_values(brand) if brand else None
-            if brand is None:
-                brand = Brand(**data)
-            else:
-                brand = Brand.objects.select_for_update().get(pk=brand.pk)
-                for name, value in data.items():
-                    setattr(brand, name, value)
-            brand.save()
-            record_event(
-                "brand_updated" if before else "brand_created",
-                request=request,
-                actor=actor,
-                actor_role=_role(actor),
-                target_type="brand",
-                target_ref=brand.name,
-                before=before,
-                after=_brand_values(brand),
-            )
-    except IntegrityError:
-        raise ApiError(400, "validation_error", "That brand already exists.", "name") from None
-    return brand

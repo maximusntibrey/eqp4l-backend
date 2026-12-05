@@ -31,6 +31,9 @@ class Dispatch(models.Model):
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="+"
     )
     receive_note = models.TextField(blank=True)
+    # B13.1 (CR3): set when a rejection returned the reserved stock to the sender in the same transaction. A
+    # rejected dispatch with no value is a legacy one whose quantity is still an open shortfall (B14.4).
+    returned_at = models.DateTimeField(null=True, blank=True)
     operation_id = models.UUIDField(unique=True, default=uuid.uuid4)
 
     class Meta:

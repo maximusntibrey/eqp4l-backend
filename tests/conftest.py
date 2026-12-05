@@ -17,6 +17,9 @@ APPEND_ONLY_TABLES = [
     "branch_access_switchlog",
     "transfers_dispatchresolution",
     "inventory_importbatch",
+    "warehouse_stockadjustment",
+    "warehouse_stockadjustmentline",
+    "sales_receipt",
     "accounts_loginidsequence",  # not append-only, but TRUNCATE-guarded too
 ]
 
@@ -113,3 +116,16 @@ def login(client: APIClient, user: Any, password: str = PASSWORD) -> Any:
 @pytest.fixture
 def api() -> APIClient:
     return APIClient()
+
+
+@pytest.fixture(autouse=True)
+def _no_throttling_unless_a_test_asks(settings: Any) -> Iterator[None]:
+    """B13.3: the rate limits are real in production; tests get a huge allowance and fresh counters, and the
+    throttle tests set their own small rates."""
+    from django.core.cache import cache
+
+    cache.clear()
+    settings.THROTTLE_RATES = dict.fromkeys(("auth", "writes", "public", "reads"), "100000/min")
+    settings.NUM_PROXIES = 0
+    yield
+    cache.clear()

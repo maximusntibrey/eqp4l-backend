@@ -5,10 +5,11 @@ from typing import Any
 
 import pytest
 
-from inventory.models import Brand, Category, Condition, Item, ItemCost
+from inventory.models import Item, ItemCost
 from inventory.services import money
 from stock_ledger.models import MovementType, SourceType
 from stock_ledger.services import StockChange, post_stock_changes
+from tests import factories
 from tests.api import call, client_as
 
 STOCK = "/api/v1/stock/"
@@ -17,23 +18,18 @@ COSTED = "/api/v1/costed-stock/"
 
 @pytest.fixture
 def world(locations: dict[str, Any]) -> dict[str, Any]:
-    brand = Brand.objects.create(name="HP")
-    category = Category.objects.get(name="Laptop")
+    category = factories.category("Laptop")
     laptop = Item.objects.create(
         sku="SKU-A",
         name="HP Laptop",
         category=category,
-        brand=brand,
-        model_name="250",
-        condition=Condition.NEW,
     )
+    factories.attribute(category, "brand", "text", is_searchable=True)  # a brand is an attribute (B14.3)
     mouse = Item.objects.create(
         sku="SKU-B",
         name="Logi Mouse",
         category=category,
-        brand=brand,
-        model_name="M185",
-        condition=Condition.NEW,
+        dynamic_attributes={"brand": "HP"},
     )
     ItemCost.objects.create(item=laptop, average_cost=Decimal("2800.1250"))
     line = iter(range(1, 100))
@@ -118,7 +114,7 @@ def test_filters_search_and_bad_input(users: dict[str, Any], world: dict[str, An
     sa = client_as(users["sa"])
     assert len(rows(sa.get(STOCK, {"item_id": world["mouse"].pk}))) == 1
     assert len(rows(sa.get(STOCK, {"q": "logi"}))) == 1 and len(rows(sa.get(STOCK, {"q": "SKU-A"}))) == 3
-    assert len(rows(sa.get(STOCK, {"q": "hp"}))) == 4  # brand name
+    assert len(rows(sa.get(STOCK, {"q": "hp"}))) == 4  # name, or a searchable attribute value
     assert sa.get(STOCK, {"location_id": "abc"}).status_code == 400
     assert sa.get(STOCK, {"page_size": 2}).json()["count"] == 4
     assert rows(sa.get(STOCK, {"location_id": 99999})) == []
@@ -151,7 +147,13 @@ def test_branch_availability_shows_only_name_and_available_of_other_active_branc
     ba = client_as(users["ba"]).get(url)
     assert ba.status_code == 200
     assert ba.json() == [
-        {"branch_id": world["b"].pk, "branch_name": "Branch B", "kind": "branch", "quantity": 2}
+        {
+            "branch_id": world["b"].pk,
+            "branch_name": "Branch B",
+            "kind": "branch",
+            "quantity": 2,
+            "max_price": None,
+        }
     ]  # not own, not warehouse
     wa = client_as(users["wa"]).get(url).json()
     assert [(r["branch_name"], r["quantity"]) for r in wa] == [
@@ -189,6 +191,9 @@ def test_sale_line_cost_snapshot_is_4_dp_in_the_db_and_2_dp_in_the_api_form(
         item=world["laptop"],
         quantity=1,
         unit_price=Decimal("3500.00"),
+        max_price_snapshot=Decimal("3500.00"),
+        min_price_snapshot=Decimal("3500.00"),
+        discount=Decimal("0.00"),
         line_total=Decimal("3500.00"),
         unit_cost_snapshot=Decimal("2800.1250"),
     )

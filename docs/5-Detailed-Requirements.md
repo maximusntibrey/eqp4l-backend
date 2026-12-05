@@ -2,7 +2,9 @@
 
 > **Status: Background, synced with files 1 to 4 on 2026-11-18.** This was the 11 November 2026 detailed requirements. It has been updated so it no longer conflicts with the current documents, which win on any difference: [1-Overview-and-Sprints.md](1-Overview-and-Sprints.md), [2-Frontend-Requirements.md](2-Frontend-Requirements.md), [3-Backend-Requirements.md](3-Backend-Requirements.md) and [4-DevOps-Requirements.md](4-DevOps-Requirements.md). Main changes: barcodes, per-unit records, serials and scanning are deferred; calendar dates are replaced by the 9-sprint plan; sales are in the MVP.
 >
-> **Document set.** [README](README.md) · [1 Overview and Sprints](1-Overview-and-Sprints.md) · [2 Frontend](2-Frontend-Requirements.md) · [3 Backend](3-Backend-Requirements.md) · [4 DevOps](4-DevOps-Requirements.md) · [TASKS](TASKS.md) · [SKILLS](SKILLS.md) · [Gaps and actions](PROJECT_GAPS_AND_ACTIONS.md). Background only: [5 Detailed Requirements](5-Detailed-Requirements.md), [6 Functional Workflow Specification](6-Functional-Workflow-Specification.md).
+> **Document set.** [README](README.md) · [1 Overview and Sprints](1-Overview-and-Sprints.md) · [2 Frontend](2-Frontend-Requirements.md) · [3 Backend](3-Backend-Requirements.md) · [4 DevOps](4-DevOps-Requirements.md) · `tasks.md` (workspace root) · [SKILLS](SKILLS.md) · [Gaps and actions](PROJECT_GAPS_AND_ACTIONS.md). Background only: [5 Detailed Requirements](5-Detailed-Requirements.md), [6 Functional Workflow Specification](6-Functional-Workflow-Specification.md).
+
+> **SUPERSEDED BY CHANGE REQUESTS (CR1 to CR9).** Where this background document disagrees with [3-Backend-Requirements.md](3-Backend-Requirements.md), [1-Overview-and-Sprints.md](1-Overview-and-Sprints.md) or `design/PERMISSION_TABLE.md`, those win. Statements below about fixed categories and sub-types (Laptop, Laptop Part, Accessory with condition and grade lists), a single price per item, audit or activity logs visible by location, per-person price and receiving grants, and rejected stock staying reserved until a person resolves it are **no longer true**: categories and attributes are user-defined data (CR1), prices are min/max ranges with branch overrides and the maximum is the list price (CR6, CR8), audit access is scoped by acting user and FS has none (CR4), rejection returns stock to the sender (CR3). Task IDs are in `tasks.md` (workspace root). Sections marked below are corrected in place; the rest is historical.
 
 Prepared 11 November 2026, synced 18 November 2026. Baseline: the Inventory & Warehouse Management System functional workflow specification, plus decisions made earlier in this project.
 
@@ -26,7 +28,7 @@ Prepared 11 November 2026, synced 18 November 2026. Baseline: the Inventory & Wa
 ### Assumptions confirmed
 
 - **Condition and grade scale:** New, Refurbished and Used, with grade A, B or C.
-- **Pricing:** one price list with an optional branch override, and cost visible to Super Admin and Warehouse Admin only.
+- **Pricing (corrected by CR6, CR8):** every price is a min and max range; the maximum is the list price; a base range applies to all branches with optional branch overrides; cost is visible to Super Admin and Warehouse Admin only.
 - **Who confirms receipt at a branch:** Branch Admin plus front staff who hold the Receive stock permission, granted per person by a Super Admin.
 - **Payments, receipts and taxes:** cash, mobile money, card and split payments, with printed and digital receipts. How taxes and levies appear on receipts is to be confirmed with an accountant before the receipt format is finalised.
 - **Connectivity:** the system is online-only for now. Offline mode can be revisited if outages are frequent.
@@ -63,15 +65,15 @@ Stock is counted as a quantity per SKU at each location. Individual pieces (unit
 |---|---|---|
 | SKU | Yes | Unique, system-generated or imported, never reused, immutable once used in a transaction |
 | Name | Yes | Clear display name, including key spec for laptops |
-| Category | Yes | Laptop, Laptop Part or Accessory, with a sub-type |
-| Brand | Yes | Chosen from a managed list |
-| Model name | Yes | For example, ThinkPad T14 Gen 3 |
-| Manufacturer part number (MPN) | Yes | The manufacturer's model or part number |
+| Category | Yes | A user-defined category (CR1); there are no fixed categories or sub-types |
+| Brand | No (attribute) | An ordinary category attribute under CR1, not a fixed field |
+| Model name | No (attribute) | An ordinary category attribute under CR1 |
+| Manufacturer part number (MPN) | No (attribute) | An ordinary category attribute under CR1 |
 | Description | No | Free text for customers and staff |
-| Condition | Yes | New, Refurbished or Used |
+| Condition | No (attribute) | An ordinary category attribute under CR1 (any options an admin defines), not a fixed New, Refurbished or Used list |
 | Unit of measure | Yes | Piece by default; set for items sold otherwise |
 | Images | Yes (at least one) | Several per product, one marked primary; JPG, PNG or WebP; size limit enforced |
-| Selling price | Yes | Held in the price list (section 3.8) |
+| Selling price | Yes | A base min and max range with optional branch overrides; the maximum is the list price (CR6, CR8) |
 | Cost price | No | Recorded at receipt; restricted visibility |
 | Currency | Yes | Ghana cedi (GHS) |
 | Tax category | No | Applied if taxes are configured |
@@ -110,7 +112,7 @@ Per-unit details (battery condition, lock status, cosmetic grade and notes, test
 
 Common to all parts:
 
-- Part type and sub-type
+- Part type (an ordinary attribute under CR1, not a fixed sub-type)
 - Brand and manufacturer part number (MPN)
 - OEM number and cross-reference numbers for equivalent parts
 - Quality type: original (OEM), compatible (aftermarket) or used (pulled from another machine)
@@ -155,7 +157,7 @@ Type-specific fields:
 
 Common to all accessories:
 
-- Accessory type and sub-type
+- Accessory type (an ordinary attribute under CR1, not a fixed sub-type)
 - Brand, model and manufacturer part number (MPN)
 - Colour, material, dimensions and weight
 - Connectivity (wired, Bluetooth, 2.4 GHz receiver, USB-A, USB-C)
@@ -208,9 +210,9 @@ So that per-piece tracking can be added later without rework, the data model kee
 
 ### 3.8 Pricing
 
-- A central price list sets the selling price per SKU, with price history (old price, new price, who changed it, when).
+- Prices are ranges (CR6, CR8): a base min and max per item and optional branch overrides; the maximum is the list price. Every price change is audited (who, item, branch, old and new values, reason). Price history screens are Sprint 7.
 - Optional branch price override, as confirmed in the Overview.
-- Only Super Admin, or a role granted a "Manage prices" permission, can change prices.
+- Only Super Admin and Warehouse Admin, by role, can set ranges and overrides (CR2); the per-person "Manage prices" grant is removed for Branch Admin and Front Staff. Branch Admin may submit price change requests for the own branch.
 - Front staff cannot override a price during a sale unless given that permission.
 - Cost is recorded at warehouse receipt. An average-cost method is used for margin and stock valuation reports, and any other method needs to be confirmed.
 
@@ -228,7 +230,7 @@ Each SKU at each location carries: on hand, reserved, in transit, quarantined or
 ### 3.11 Search and filtering [NEW]
 
 - Search by name, SKU, brand or model.
-- Filter by category, brand, condition and price range.
+- Filter by category and the category's searchable attributes (brand, condition and so on are ordinary attributes under CR1) and by price range.
 - Laptop filters by processor, RAM, storage, screen size and operating system.
 - Part filters by part type and compatible laptop model.
 - Filter by stock availability, by branch and by low stock.
@@ -245,7 +247,7 @@ Each SKU at each location carries: on hand, reserved, in transit, quarantined or
 - Quantities are positive whole numbers unless the unit of measure allows decimals.
 - Required fields depend on category, as set out above.
 - Prices cannot be negative. A selling price below cost triggers a warning.
-- Enumerated fields (condition, grade, RAM type, storage type) use managed lists, not free text.
+- Select-type attributes use the options defined on the attribute (CR1), not free text.
 - Stock balances cannot go negative.
 
 ## 4. Warehouse requirements
@@ -274,7 +276,7 @@ Warehouse to branch (Warehouse Admin only) and branch to branch (Branch Admin) b
 ## 6. Sales
 
 - Users record sales in the system, in the branch they are working in. Staff search for the item, enter the quantity and confirm. The system blocks a sale if any item's quantity is more than the stock available at that branch.
-- Prices come from the price list.
+- The seller enters an actual price per line, prefilled with the maximum and never below the branch's minimum or above its maximum; no role is exempt (CR8). Customer name and contact are required on every sale (CR5a) and every sale gets an e-receipt (CR5b).
 - Payment methods: cash, mobile money, card, and split payments across methods. Methods are configurable.
 - **[NEW] Customer details:** optional for most sales, with name and phone required for warranty-bearing items so claims can be traced.
 - **[NEW] Receipt:** unique reference, branch, staff, items, prices, total, payment method and time. It can be printed or shared digitally.

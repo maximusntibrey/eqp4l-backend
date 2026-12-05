@@ -12,3 +12,5 @@ gunicorn
 whitenoise
 sentry-sdk
 dj-database-url
+reportlab               # receipt and report PDFs (pure Python, BSD; O3.10, D16)
+XlsxWriter              # report XLSX (pure Python, BSD-2, no dependencies; O3.10)

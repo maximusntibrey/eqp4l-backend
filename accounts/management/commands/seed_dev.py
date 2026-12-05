@@ -1,12 +1,14 @@
 """Idempotent local dev seed (B2.5). Refuses to run unless DEBUG is on. Re-running changes nothing.
 
 Creates: the central warehouse and 3 branches; SA-0001 plus one dev user per role (WA, BA, FS) with
-passwords from the environment (.env.example, local only); sample brands, items, prices and costs;
-opening stock written through the stock service (ledger and audit rows), batched like a CSV import.
+passwords from the environment (.env.example, local only); sample items (the brand is an attribute), prices
+and costs; opening stock written through the stock service (ledger and audit rows), batched like a CSV import.
 """
 
+import json
 import uuid
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 from django.conf import settings
@@ -19,15 +21,13 @@ from accounts.models import User, UserStatus
 from accounts.services import create_user
 from branches.models import Location, LocationKind
 from inventory.models import (
-    Brand,
+    Attribute,
     Category,
-    Condition,
     ImportBatch,
     Item,
     ItemCost,
     ItemPrice,
     ItemStatus,
-    Subtype,
 )
 from roles import constants as c
 from stock_ledger.models import Bucket, MovementType, SourceType
@@ -50,31 +50,9 @@ DEV_USERS = [
     ("CW", "Dev Central Warehouse", c.CENTRAL_WAREHOUSE, None),  # optional: skipped without its password
 ]
 OPTIONAL_KEYS = {"CW"}
-BRANDS = ["HP", "Dell", "Lenovo", "Logitech"]
-# sku, name, category, brand, condition, price, average cost
-ITEMS = [
-    ("SKU-000001", "HP 250 G9 Laptop", "Laptop", "HP", Condition.NEW, "3500.00", "2800.0000"),
-    (
-        "SKU-000002",
-        "Dell Latitude 5420 Laptop",
-        "Laptop",
-        "Dell",
-        Condition.REFURBISHED,
-        "4200.00",
-        "3300.0000",
-    ),
-    ("SKU-000003", "Lenovo ThinkPad T14 Laptop", "Laptop", "Lenovo", Condition.USED, "3900.00", "3000.0000"),
-    ("SKU-000004", "HP 250 Laptop Battery", "Laptop Part", "HP", Condition.NEW, "250.00", "150.0000"),
-    (
-        "SKU-000005",
-        "Logitech M185 Wireless Mouse",
-        "Accessory",
-        "Logitech",
-        Condition.NEW,
-        "90.00",
-        "55.0000",
-    ),
-]
+# Sample categories (with attributes) and items live in a data file next to this command: a fresh
+# system has no categories (CR1, B12.2), and the dev seed makes its own.
+SEED_DATA = json.loads((Path(__file__).parent / "dev_seed_data.json").read_text(encoding="utf-8"))
 # location code -> {sku: opening quantity}
 OPENING = {
     "WH": {"SKU-000001": 20, "SKU-000002": 10, "SKU-000003": 8, "SKU-000004": 40, "SKU-000005": 100},
@@ -140,27 +118,49 @@ class Command(BaseCommand):
             users[key] = user
         return users
 
+    def _categories(self) -> dict[str, Category]:
+        categories: dict[str, Category] = {}
+        for order, spec in enumerate(SEED_DATA["categories"], start=1):
+            category, _ = Category.objects.get_or_create(
+                internal_key=spec["internal_key"], defaults={"name": spec["name"], "display_order": order}
+            )
+            for position, attr in enumerate(spec["attributes"], start=1):
+                Attribute.objects.get_or_create(
+                    category=category,
+                    internal_key=attr["internal_key"],
+                    defaults={
+                        "name": attr["name"],
+                        "data_type": attr["data_type"],
+                        "options": attr.get("options", []),
+                        "required": attr.get("required", False),
+                        "display_order": position,
+                        "is_searchable": attr.get("is_searchable", False),
+                        "show_in_list": attr.get("show_in_list", False),
+                    },
+                )
+            categories[spec["name"]] = category
+        return categories
+
     def _catalogue(self) -> dict[str, Item]:
-        brands = {n: Brand.objects.get_or_create(name=n)[0] for n in BRANDS}
+        categories = self._categories()
         items: dict[str, Item] = {}
-        for sku, name, category, brand, condition, price, cost in ITEMS:
+        for row in SEED_DATA["items"]:
             item, created = Item.objects.get_or_create(
-                sku=sku,
+                sku=row["sku"],
                 defaults={
-                    "name": name,
-                    "category": Category.objects.get(name=category),
-                    "subtype": Subtype.objects.filter(category__name=category).order_by("id").first(),
-                    "brand": brands[brand],
-                    "model_name": name,
-                    "mpn": sku,
-                    "condition": condition,
+                    "name": row["name"],
+                    "category": categories[row["category"]],
+                    "dynamic_attributes": {"brand": row["brand"]},  # an ordinary attribute (B14.3)
                     "status": ItemStatus.ACTIVE,
                 },
             )
             if created:
-                ItemPrice.objects.create(item=item, selling_price=Decimal(price))
-                ItemCost.objects.create(item=item, average_cost=Decimal(cost))
-            items[sku] = item
+                price = Decimal(row["price"])  # a real range, so the dev items can be sold (B13.17)
+                ItemPrice.objects.create(
+                    item=item, min_price=(price * Decimal("0.90")).quantize(Decimal("0.01")), max_price=price
+                )
+                ItemCost.objects.create(item=item, average_cost=Decimal(row["cost"]))
+            items[row["sku"]] = item
         return items
 
     def _opening_stock(self, admin: User, locations: dict[str, Location], items: dict[str, Item]) -> None:

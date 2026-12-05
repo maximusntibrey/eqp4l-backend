@@ -50,7 +50,7 @@ def operations(spec: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
 def test_contract_is_valid_openapi(spec: dict[str, Any]) -> None:
     validate_schema(spec)
     assert spec["openapi"].startswith("3.")
-    assert spec["info"]["version"] == "0.8.0"
+    assert spec["info"]["version"] == "0.11.0"
 
 
 def test_every_path_is_versioned_or_health(spec: dict[str, Any]) -> None:
@@ -75,7 +75,7 @@ def test_idempotency_key_on_every_state_changing_op(spec: dict[str, Any]) -> Non
         if needs_key:
             count += 1
             assert {"400", "409"} <= set(op["responses"]), (path, method)  # bad key, key conflict
-    assert count == 23  # guards against an op silently dropping out of the check
+    assert count == 36  # guards against an op silently dropping out of the check
 
 
 def test_status_enums_match_mapping(spec: dict[str, Any]) -> None:
@@ -106,15 +106,15 @@ def test_erd_status_codes_match_mapping(spec: dict[str, Any]) -> None:
     assert "pending_activation" in erd
 
 
-def test_brand_endpoints_and_price_rule_documented(spec: dict[str, Any]) -> None:
+def test_brand_is_an_attribute_and_price_rule_documented(spec: dict[str, Any]) -> None:
     paths = spec["paths"]
-    assert "post" in paths["/api/v1/brands/"]
-    assert "patch" in paths["/api/v1/brands/{id}/"]
-    for op in (paths["/api/v1/brands/"]["post"], paths["/api/v1/brands/{id}/"]["patch"]):
-        assert op["x-permission"].startswith("SA, WA")
-    assert "is_active" in spec["components"]["schemas"]["Brand"]["properties"]
+    assert not [p for p in paths if "brand" in p]  # B13.4, B14.3: the brand endpoints are gone
+    assert "Brand" not in spec["components"]["schemas"]
+    assert not {"brand_id", "brand_name"} & set(spec["components"]["schemas"]["Item"]["properties"])
     for op in (paths["/api/v1/items/"]["post"], paths["/api/v1/items/{id}/"]["patch"]):
-        assert "403" in op["responses"] and "manage_prices" in op["x-permission"]
+        assert (
+            "403" in op["responses"] and "prices.manage" in op["x-permission"]
+        )  # M2 (B12.1): SA and WA by role
     assert paths["/api/v1/working-branch/"]["get"]["x-permission"].startswith("FS, SA")
 
 

@@ -113,7 +113,10 @@ def dashboard_data(request: Request, user: User, branch_id: int | None = None) -
         for b in low.order_by("location_id", "item_id")[:LIST_LIMIT]
     ]
     data["recent_activity"] = list(
-        scoped_events(user, request._request.session, location.pk if location else None)[:LIST_LIMIT]
+        # B14.1: WA and BA are scoped by the acting user in the query; only the SA narrows to one branch
+        scoped_events(user, request._request.session, location.pk if (is_sa and location) else None)[
+            :LIST_LIMIT
+        ]
     )
     if is_sa or role == c.WAREHOUSE_ADMIN:
         rows = Location.objects.filter(is_active=True)
