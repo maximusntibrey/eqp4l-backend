@@ -28,7 +28,16 @@ SESSION_COOKIE_SAMESITE=None
 SESSION_COOKIE_SECURE=True
 CSRF_COOKIE_SECURE=True
 MEDIA_ROOT=/data/media
+# Not set yet (default 0). Proxies and rate limits, see below:
+# NUM_PROXIES=1
+# THROTTLE_AUTH=20/min
+# THROTTLE_WRITES=240/min
+# THROTTLE_PUBLIC=60/min
 ```
+
+### Proxy count and rate limits
+
+`NUM_PROXIES` is the number of trusted proxies in front of the app. Behind Railway it should be `1`, so that the client address used by the login lockout, the throttles and the audit rows is the real one and not the proxy's. With the default `0` every client may look like one address. **Setting `NUM_PROXIES=1` on Railway (staging or production) needs the owner's go-ahead; it is not done by the build steps.** `THROTTLE_AUTH` (default `20/min`), `THROTTLE_WRITES` (`240/min`) and `THROTTLE_PUBLIC` (`60/min`) are "count/period" limits; a limit of 0 or an empty value is refused. All four are listed in `.env.example` and `env.staging.example`.
 
 The database service has internal hostname `postgres.railway.internal`. Prefer Railway's reference variable instead of pasting that hostname:
 `DATABASE_URL=${{Postgres.DATABASE_URL}}`. Replace `Postgres` if the actual PostgreSQL service name differs.

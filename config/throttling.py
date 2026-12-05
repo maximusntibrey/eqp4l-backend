@@ -43,6 +43,17 @@ class PublicRateThrottle(_Throttle):
         return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
 
 
+class ReadRateThrottle(_Throttle):
+    """Scope `reads` (B14.15/B14.16 follow-up): heavy read endpoints such as reports, per signed-in user."""
+
+    scope = "reads"
+
+    def get_cache_key(self, request: Request, view: Any) -> str:
+        user = request.user
+        ident = f"user-{user.pk}" if user is not None and user.is_authenticated else self.get_ident(request)
+        return self.cache_format % {"scope": self.scope, "ident": ident}
+
+
 class WriteRateThrottle(_Throttle):
     scope = "writes"
 

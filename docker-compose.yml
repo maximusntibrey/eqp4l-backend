@@ -1,12 +1,14 @@
 services:
   db:
-    image: postgres:16
+    # PostgreSQL 18 matches production (18.7). The 18+ image keeps data in /var/lib/postgresql/18/docker,
+    # so the volume mounts at /var/lib/postgresql. New volume name: the old PG16 volume "pgdata" is left untouched.
+    image: postgres:18
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-eqp4l}
       POSTGRES_USER: ${POSTGRES_USER:-eqp4l}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-eqp4l_local_dev}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata18:/var/lib/postgresql
     ports:
       - "127.0.0.1:5432:5432"
     healthcheck:
@@ -41,4 +43,4 @@ services:
       start_period: 20s
 
 volumes:
-  pgdata:
+  pgdata18:

@@ -34,7 +34,6 @@ GETS = [
     "/api/v1/users/",
     "/api/v1/dashboard/",
     "/api/v1/categories/",
-    "/api/v1/brands/",
     "/api/v1/items/",
     "/api/v1/costed-items/",
     "/api/v1/stock/",
@@ -187,11 +186,6 @@ def make_category(s: Smoke, tag: str) -> dict[str, Any] | None:
     return dict(fresh) if isinstance(fresh, dict) else made
 
 
-def make_brand(s: Smoke, tag: str) -> dict[str, Any] | None:
-    status, made = s.call("POST", "/api/v1/brands/", {"name": f"Smoke {tag}"}, expect_refusal_ok=False)
-    return dict(made) if status == 201 else None
-
-
 def cycles(s: Smoke) -> None:
     tag = uuid.uuid4().hex[:6]
     _, me = s.call("GET", "/api/v1/auth/me/")
@@ -202,16 +196,13 @@ def cycles(s: Smoke) -> None:
     if ((me or {}).get("must_pick_branch") or "working_branch.select" in permissions) and shop:
         s.call("PUT", "/api/v1/working-branch/", {"branch_id": shop["id"]})
     _, categories = s.call("GET", "/api/v1/categories/")
-    _, brands = s.call("GET", "/api/v1/brands/")
     category = first(categories, is_active=True) if isinstance(categories, list) else None
-    brand = first(brands, is_active=True)
     if "items.manage" in permissions:
-        # a fresh system has no categories or brands (B12.2): the smoke run makes its own, once
+        # a fresh system has no categories (B12.2): the smoke run makes its own, once
         category = category or make_category(s, tag)
-        brand = brand or make_brand(s, tag)
     if category:
         s.call("GET", f"/api/v1/categories/{category['id']}/")
-    if "items.manage" in permissions and category and brand:
+    if "items.manage" in permissions and category:
         values = (
             {"note": f"smoke {tag}"} if first(category.get("attributes", []), internal_key="note") else {}
         )
@@ -220,7 +211,6 @@ def cycles(s: Smoke) -> None:
             "/api/v1/items/",
             {
                 "category_id": category["id"],
-                "brand_id": brand["id"],
                 "dynamic_attributes": values,
             },
             expect_refusal_ok=False,
@@ -320,9 +310,9 @@ def cycles(s: Smoke) -> None:
                 {"reason": "api-smoke"},
                 expect_refusal_ok=False,
             )
-    if "items.import" in permissions and warehouse and category and brand:
-        header = "sku,name,category,brand,opening_quantity,unit_cost"
-        row = f",Smoke import {tag},{category['name']},{brand['name']},1,1.00"
+    if "items.import" in permissions and warehouse and category:
+        header = "sku,category,opening_quantity,unit_cost"
+        row = f",{category['name']},1,1.00"
         csv = f"{header}\n{row}\n".encode()
         s.call(
             "POST",

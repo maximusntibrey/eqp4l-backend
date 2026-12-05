@@ -8,6 +8,8 @@
 #        REHEARSAL_FULL   (default 1)                 then migrate everything else (0 = stage 1 only)
 #        REHEARSAL_REVERSE (default 1)                try reversing inventory to 0002 (informational)
 # Needs: docker compose up -d db (the db service must be running); Docker image "web" is built.
+#        The local db is PostgreSQL 18 (compose image postgres:18), matching production 18.7. A dump
+#        taken from PG16 restores fine into 18 with pg_restore; the db volume itself must be the PG18 one.
 # The production-copy run waits for O3.7 (hosted backup) and owner approval B11.5.
 set -euo pipefail
 cd "$(dirname "$0")/.."

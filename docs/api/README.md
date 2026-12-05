@@ -1,6 +1,6 @@
 # API contract
 
-`openapi.yaml` is the published contract (OpenAPI 3.0.3, version 0.9.0), written first for the frontend (`tasks.md` B1.3, workspace root).
+`openapi.yaml` is the published contract (OpenAPI 3.0.3, version 0.11.0), written first for the frontend (`tasks.md` B1.3, workspace root).
 
 - This file is the published contract. From B2 onward the drf-spectacular generated schema must match it; the diff is checked in B5.6.
 - Changes after publication need owner approval (SKILLS "API Development Standards"). Breaking changes only at a sprint boundary.
@@ -14,9 +14,9 @@
 
 ## Endpoint groups for the change requests (CR1 to CR9)
 
-Planning view, not part of the published contract. **BUILT** = the operation exists in `openapi.yaml` 0.9.0 (verified by the audit by reading the contract and code). **PLANNED** = not in 0.9.0; the path is a proposal until it is published in contract 0.10.0 (`tasks.md` B14.2) or 1.0.0 (B15.10), and carries the `tasks.md` task ID. Roles: SA Super Admin, WA Warehouse Admin, BA Branch Admin, FS Front Staff. Every operation needs `x-permission` and a server-side 403 with a test for every role (B13.15). Out-of-scope record ids answer 404, not 403. All writes need an `Idempotency-Key`. The final permission rows are in `docs/design/PERMISSION_TABLE.md` (CR2 matrix, revision awaiting owner approval).
+Planning view, not part of the published contract. **BUILT** = the operation exists in `openapi.yaml` 0.10.0 (0.9.0 plus the B14.22 amendment) (verified by the audit by reading the contract and code). **PLANNED** = not in 0.9.0; the path is a proposal until it is published in contract 0.10.0 (`tasks.md` B14.2) or 1.0.0 (B15.10), and carries the `tasks.md` task ID. Roles: SA Super Admin, WA Warehouse Admin, BA Branch Admin, FS Front Staff. Every operation needs `x-permission` and a server-side 403 with a test for every role (B13.15). Out-of-scope record ids answer 404, not 403. All writes need an `Idempotency-Key`. The final permission rows are in `docs/design/PERMISSION_TABLE.md` (CR2 matrix, revision awaiting owner approval).
 
-**Price visibility rule (CR8): the public API returns the maximum (list) price only and never the minimum, and never cost. BA and FS see only the effective range of their own selling branch; another branch is shown as its maximum only.**
+**Price visibility rule (CR8): the public API returns the maximum (list) price only and never the minimum, and never cost. Owner decision 2026-12-04: Front Staff NEVER see a minimum anywhere (items, stock, sales, receipts, errors); the Branch Admin sees the effective range including the minimum of the own branch on the item endpoints only; another branch is shown as its maximum only; the public never. A sale refused for its price says only that the price is outside the allowed range.**
 
 ### Categories and attributes (CR1)
 
@@ -71,10 +71,14 @@ Planning view, not part of the published contract. **BUILT** = the operation exi
 
 | Operation | Status | Permission and scope |
 |---|---|---|
-| `GET/POST /sales/`, `GET /sales/{id}/` | BUILT (no customer, no client price) | Sell: SA, BA own branch, FS own selected branch; WA 403 |
-| Sale line `unit_price` entered by the seller, default maximum, rejected outside the branch's effective [min, max], no role exempt | PLANNED (B13.7) | SA, BA, FS |
-| Line snapshots max, min, actual, discount | PLANNED (B13.8) | Minimum never in BA or FS responses |
-| Customer name, contact (required), email (optional) on every sale; validation; audit of changes | PLANNED (B13.9) | Visible to roles that can view the sale |
+| `GET/POST /sales/`, `GET /sales/{id}/` | BUILT (0.10.0: required `customer`, per-line `unit_price`, `max_price`, `discount`) | Sell: SA, BA own branch, FS own selected branch; WA 403 |
+| Sale line `unit_price` entered by the seller, default maximum, rejected outside the branch's effective [min, max], no role exempt | BUILT (B13.7, 0.10.0); the error never states a bound | SA, BA, FS |
+| `GET /receipts/{number}/pdf/` receipt or credit note PDF, audit event per download | BUILT (B14.13, 0.11.0) | SA any branch, BA and FS own branch (404 elsewhere); WA, central 403 |
+| `GET /reports/sales/` (JSON, PDF, CSV, XLSX) | BUILT (B14.15, 0.11.0) | SA all branches, BA own branch; WA, FS, central 403 |
+| `GET /reports/stock/` (JSON, PDF, CSV, XLSX) | BUILT (B14.16, 0.11.0) | SA, WA (own warehouse and branches), central (warehouses), BA own branch; FS 403 |
+| Line snapshots max, min, actual, discount | BUILT (B13.8); the minimum is in no sale response, only in the SA-only `/costed-sales/` | Minimum never in BA, FS or WA responses |
+| Customer name, contact (required), email (optional) on every sale; validation; audit of changes | BUILT (B13.9, B13.16, 0.10.0) | Visible to roles that can view the sale |
+| `GET /customers/`, `GET/PATCH /customers/{id}/`, `GET /customers/{id}/sales/` (search by name or phone; history with summary, cancelled sales flagged) | BUILT (B14.18, B14.19, 0.10.0; x-permission `customers.view`, `customers.edit`) | View: SA, WA all; BA own branch; FS own working branch; out of scope 404; central_warehouse 403. Edit (name, email): SA, WA. CSV export PLANNED (P2) |
 | Repeat-customer lookup by phone | PLANNED (B15.6, P2) | Branch-scoped |
 | Receipt number (sequential, immutable), frozen snapshot | PLANNED (B14.11) | Same visibility as the sale |
 | Receipt PDF download | PLANNED (B14.13) | SA all; BA, FS own branch. Audited |
@@ -117,6 +121,17 @@ Planning view, not part of the published contract. **BUILT** = the operation exi
 `/auth/csrf/`, `/auth/login/`, `/auth/logout/`, `/auth/me/`, `/auth/password/`, `/working-branch/`, the `/users/` family, the `/branches/` family, `/dashboard/`, `/health/` (BUILT). `/auth/me/` carries the menu and permissions per role; `central_warehouse` is the extra read-only role flagged in D10.
 
 ## Changelog
+
+### 0.11.0 (Sprint 3 Day 14; additive: three new operations, no existing operation changed)
+- `GET /receipts/{number}/pdf/` (`receiptsPdf`, B14.13): the receipt or credit note as a PDF drawn from the frozen snapshot, `application/pdf` attachment, `Cache-Control: no-store`. `x-permission` action `receipts.download`: SA any branch, BA and FS own branch (another branch 404), WA and central 403. One `receipt_downloaded` audit event per download, no customer details in it.
+- New tag `reports`: `GET /reports/sales/` (`reportsSales`, B14.15; SA all branches with optional `branch`, BA own branch, WA/FS/central 403) and `GET /reports/stock/` (`reportsStock`, B14.16; SA, WA, central, BA own branch, FS 403). JSON by default (schema `ReportDocument`: `summary` and named `sections`), or a PDF, CSV or XLSX attachment with `export`. `date_from` and `date_to` (Africa/Accra days, inclusive, at most 366 days) are required. New schema `ReportDocument`, parameter `ReportExport`, response `ReportDocument`. Every generation writes a `report_generated` audit event (filters, format, row counts, SHA-256 of the file). No cost, no minimum price in any output. The stored history of generated files comes with B15.3.
+- Behaviour notes: the file endpoints ignore the `Accept` header (they answer in the format of the URL or `export`); CSV and XLSX text cells that could run as formulas are neutralised.
+
+### 0.10.0 (B14.22, Sprint 3 amendment; additive plus description changes)
+- New tag `customers`: `GET /customers/` (search), `GET/PATCH /customers/{id}/`, `GET /customers/{id}/sales/` with schemas `Customer`, `CustomerUpdate`, `CustomerSalesHistory`. `x-permission` `customers.view` (SA, WA, BA own branch, FS own working branch; central_warehouse 403) and `customers.edit` (SA, WA). Out-of-scope customers are 404.
+- Sales: `customer` (name, phone) is required on `POST /sales/` and shown on `Sale`; each line may send `unit_price` and the answer carries `max_price` and `discount`; `/costed-sales/` adds the sold minimum (Super Admin only). A price outside the branch's effective range is 400 on `lines[i].unit_price` with a message that states no bound.
+- Items: `needs_minimum` (B13.17); `min_price` is returned to SA and WA (base range) and to the Branch Admin (own-branch effective range) only. Front Staff and central_warehouse never receive it.
+- Price overrides, assignments, transfers, shortfalls and stock adjustments were already in the contract before this amendment.
 
 ### 0.9.0 (2026-11-30, owner-approved; CR1 generic categories and attributes, B11.1 to B11.3)
 - Categories are data, not code. New tag `categories` with `GET/POST /categories/`, `POST /categories/reorder/`, `GET/PATCH /categories/{id}/`, and attributes at `GET/POST /categories/{id}/attributes/`, `POST .../attributes/reorder/`, `PATCH .../attributes/{attribute_id}/`. Reads: any logged-in user; writes: Super Admin and Warehouse Admin (`items.manage`, no new action code). No delete: deactivate instead. `internal_key` (category) and `internal_key` plus `data_type` (attribute) are fixed after create. New schemas `Category`, `CategoryWrite`, `Attribute`, `AttributeWrite`, `AttributeDataType`, `Reorder`, `DynamicAttributes`.

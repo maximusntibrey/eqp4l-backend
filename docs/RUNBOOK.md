@@ -42,6 +42,16 @@ bash scripts/migration-rehearsal.sh backups/<dump>.dump [report_dir]
 
 It restores the dump into a throwaway database on the local compose `db` (refuses any other target), records row counts per table, runs `migrate inventory 0007` and then the rest, times each stage, diffs counts after each stage, tries the reverse migration (informational: a column drop cannot return data) and finally proves the real rollback: rebuild the throwaway database from the dump and require identical counts. The report folder (default `backups/rehearsal-<stamp>/`) holds `before.tsv`, `after-*.tsv`, `diff-*.txt`, `heads-*.txt`, `timings.txt` and the migrate logs. The scratch database is always dropped. Knobs: `REHEARSAL_STAGE1`, `REHEARSAL_FULL`, `REHEARSAL_REVERSE`. The dump must be an old one (inventory before 0003) to exercise 0003-0007. The production-copy run is blocked until the hosted backup exists (O3.7) and the owner approves (B11.5); never point it at a hosted database.
 
+### Local upgrade from PostgreSQL 16 to 18
+
+Local compose, CI and the rehearsal use `postgres:18` (production is 18.7). The official image from 18 onward stores data in `/var/lib/postgresql/18/docker` and declares its volume at `/var/lib/postgresql` (not `/var/lib/postgresql/data`); a PG16 data directory cannot be opened by PG18. Compose therefore uses a new named volume `pgdata18` mounted at `/var/lib/postgresql`; the old `pgdata` volume is never touched by the new file. To keep local data (run from this folder, before starting the new db; the old PG16 container must still be running or be started from the old compose file):
+
+1. Dump from the old container: `docker compose exec -T db pg_dump -U eqp4l -Fc eqp4l > backups/pg16-local.dump` (use your `POSTGRES_USER`/`POSTGRES_DB`; `scripts/backup.sh` / `scripts/backup.ps1` also work). Check the file is not empty.
+2. Stop the old container: `docker compose stop db` (this keeps the `pgdata` volume).
+3. Pull the new compose file (image `postgres:18`, volume `pgdata18`) and start only the db: `docker compose up -d db`. It initialises an empty PG18 database.
+4. Restore: `docker compose exec -T db pg_restore -U eqp4l -d eqp4l --no-owner --clean --if-exists < backups/pg16-local.dump`, then `docker compose up -d`.
+5. Verify (`/health/`, log in, row counts). Only after that may the owner delete the old volume (`docker volume rm <project>_pgdata`). Nothing here requires `docker compose down -v`; never run it before the dump is verified. If you do not need the old data, `docker compose up` simply starts an empty seeded PG18 database.
+
 ## Scheduler (planned, O3.11)
 
 Scheduled reports (daily, weekly, monthly) run from a Railway cron service that calls a Django management command; there is no broker (D15). The time zone Africa/Accra is set explicitly. Runs are logged, protected by an overlap lock, idempotent (a rerun creates no duplicate report) and catch up a missed run. Check the run log and the heartbeat alert when reports are missing.
@@ -101,6 +111,10 @@ python scripts/api-smoke.py --base https://staging.example --origin https://fron
 ```
 
 Options: `--base` (default `http://localhost:8000`), `--origin` (default `http://localhost:5173`), `--login`, `--password` (or `API_SMOKE_PASSWORD`). The writes are real rows: run it against a local or staging stack, never production. `tests/test_api_matrix.py` is the pytest twin: every operation in `openapi.yaml` for every role, the Idempotency-Key rules, the CORS preflight of every write path and every GET response checked against its published schema.
+
+## Proxy count and rate limits
+
+`NUM_PROXIES` (default 0), `THROTTLE_AUTH` (`20/min`), `THROTTLE_WRITES` (`240/min`) and `THROTTLE_PUBLIC` (`60/min`) are read from the environment (`config/settings.py`). Behind Railway the proxy count should be 1 so lockout, throttles and audit use the real client address; setting `NUM_PROXIES=1` on Railway needs the owner's go-ahead (nothing has been changed on Railway). If users report "too many requests" behind the proxy, check `NUM_PROXIES` first; to loosen a limit, raise the number, never set it to 0.
 
 ## Monitoring
 

@@ -1,12 +1,14 @@
 openapi: 3.0.3
 info:
   title: Payless4Laptops Inventory API
-  version: 0.9.0
+  version: 0.11.0
   description: |
     Contract-first API for Sprint 1 (B1.3). Published before the code; from B2 onward the
     drf-spectacular generated schema must match this file. Changes need owner approval.
     v0.1.2 (owner-approved 2026-11-24): see the changelog in docs/api/README.md.
     v0.9.0 (owner-approved 2026-11-30): generic categories and attributes (CR1), see the changelog.
+    v0.10.0 (B14.22, Sprint 3 amendment): customers (CR5c), actual sale price and needs_minimum (CR8), see the changelog.
+    v0.11.0 (Sprint 3 Day 14, additive): receipt PDF (B14.13), sales and stock reports with PDF, CSV and XLSX (B14.15, B14.16), see the changelog.
 
     Conventions
     - URLs: `/api/v1/<plural-noun>/`. `/health/` is outside the versioned API.
@@ -53,10 +55,14 @@ tags:
   - name: goods-receipts
   - name: dispatches
   - name: sales
+  - name: customers
   - name: imports
   - name: activity
   - name: shortfalls
   - name: notifications
+  - name: warehouse
+  - name: public
+  - name: reports
 paths:
   /health/:
     get:
@@ -710,72 +716,6 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {description: Idempotency-Key reused with another body., content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-  /api/v1/brands/:
-    get:
-      tags: [items]
-      operationId: brandsList
-      summary: Managed brand list
-      description: All brands with `is_active`. Clients offer only active brands when creating or editing an item.
-      x-permission: any logged-in user (table row 13)
-      responses:
-        '200':
-          description: All brands.
-          content:
-            application/json:
-              schema:
-                type: array
-                items: {$ref: '#/components/schemas/Brand'}
-        '401': {$ref: '#/components/responses/Unauthorized'}
-    post:
-      tags: [items]
-      operationId: brandsCreate
-      summary: Add a brand
-      description: The name is unique (400 on a duplicate). New brands are active.
-      x-permission: SA, WA (table row 43, OQ-20)
-      parameters:
-        - {$ref: '#/components/parameters/IdempotencyKey'}
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/BrandWrite'}
-      responses:
-        '201':
-          description: Created.
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Brand'}
-        '400': {$ref: '#/components/responses/ValidationError'}
-        '401': {$ref: '#/components/responses/Unauthorized'}
-        '403': {$ref: '#/components/responses/Forbidden'}
-        '409': {$ref: '#/components/responses/Conflict'}
-  /api/v1/brands/{id}/:
-    parameters:
-      - {$ref: '#/components/parameters/Id'}
-    patch:
-      tags: [items]
-      operationId: brandsUpdate
-      summary: Rename, deactivate or reactivate a brand
-      description: Brands are never deleted. A deactivated brand stays on existing items and cannot be chosen for new items or edits (400).
-      x-permission: SA, WA (table row 43, OQ-20)
-      parameters:
-        - {$ref: '#/components/parameters/IdempotencyKey'}
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/BrandWrite'}
-      responses:
-        '200':
-          description: Updated.
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Brand'}
-        '400': {$ref: '#/components/responses/ValidationError'}
-        '401': {$ref: '#/components/responses/Unauthorized'}
-        '403': {$ref: '#/components/responses/Forbidden'}
-        '404': {$ref: '#/components/responses/NotFound'}
-        '409': {$ref: '#/components/responses/Conflict'}
   /api/v1/items/:
     get:
       tags: [items]
@@ -786,10 +726,20 @@ paths:
       parameters:
         - {$ref: '#/components/parameters/Page'}
         - {$ref: '#/components/parameters/PageSize'}
-        - {name: q, in: query, description: 'Match on name, SKU or brand name.', schema: {type: string}}
+        - {name: q, in: query, description: 'Match on name, SKU, search keywords or the value of any searchable attribute (a brand is one).', schema: {type: string}}
         - {name: status, in: query, schema: {$ref: '#/components/schemas/ItemStatus'}}
         - {name: category_id, in: query, schema: {type: integer}}
-        - {name: brand_id, in: query, schema: {type: integer}}
+        - name: attr
+          in: query
+          required: false
+          style: deepObject
+          explode: true
+          description: |
+            Attribute filters on searchable attributes (B13.13): `attr[key]=value` (text equals in any letter case;
+            number, decimal and date equals; boolean `true` or `false`; select one of the values; multiselect holds
+            every value, the parameter may repeat) and `attr[key][min]` / `attr[key][max]` (inclusive) for number,
+            decimal and date. An unknown, non-searchable or ambiguous key (send `category_id`) is 400 naming the parameter.
+          schema: {type: object, additionalProperties: {type: string}}
       responses:
         '200':
           description: Page of items.
@@ -844,10 +794,20 @@ paths:
       parameters:
         - {$ref: '#/components/parameters/Page'}
         - {$ref: '#/components/parameters/PageSize'}
-        - {name: q, in: query, description: 'Match on name, SKU or brand name.', schema: {type: string}}
+        - {name: q, in: query, description: 'Match on name, SKU, search keywords or the value of any searchable attribute (a brand is one).', schema: {type: string}}
         - {name: status, in: query, schema: {$ref: '#/components/schemas/ItemStatus'}}
         - {name: category_id, in: query, schema: {type: integer}}
-        - {name: brand_id, in: query, schema: {type: integer}}
+        - name: attr
+          in: query
+          required: false
+          style: deepObject
+          explode: true
+          description: |
+            Attribute filters on searchable attributes (B13.13): `attr[key]=value` (text equals in any letter case;
+            number, decimal and date equals; boolean `true` or `false`; select one of the values; multiselect holds
+            every value, the parameter may repeat) and `attr[key][min]` / `attr[key][max]` (inclusive) for number,
+            decimal and date. An unknown, non-searchable or ambiguous key (send `category_id`) is 400 naming the parameter.
+          schema: {type: object, additionalProperties: {type: string}}
       responses:
         '200':
           description: Page of items with cost.
@@ -1076,8 +1036,10 @@ paths:
       description: |
         Name, kind and available quantity only, for every other active location. v0.8.0: warehouses behave
         like branches here. Everyone sees the other branches; SA, WA and the central warehouse user also see
-        the other warehouses (WA: never their own, which is in `/stock/`). BA and FS see branches only. No
-        prices, costs, customers, movements or sales. Explicit exception to location isolation.
+        the other warehouses (WA: never their own, which is in `/stock/`). BA and FS see branches only. B14.7: each
+        row carries that location's MAXIMUM (list) price only (its branch override, else the base maximum), never
+        the minimum or a range, for every role. No costs, customers, movements or sales. Explicit exception to
+        location isolation. Moving stock between locations never changes a price.
       x-permission: any logged-in user (table row 22)
       parameters:
         - {$ref: '#/components/parameters/Id'}
@@ -1109,7 +1071,7 @@ paths:
         - {$ref: '#/components/parameters/PageSize'}
         - {name: location_id, in: query, schema: {type: integer}}
         - {name: item_id, in: query, schema: {type: integer}}
-        - {name: q, in: query, description: 'Match on item name, SKU, brand or model.', schema: {type: string}}
+        - {name: q, in: query, description: 'Match on item name, SKU, or a searchable attribute value (a brand is one).', schema: {type: string}}
       responses:
         '200':
           description: Page of stock balances.
@@ -1171,7 +1133,7 @@ paths:
         - {$ref: '#/components/parameters/PageSize'}
         - {name: location_id, in: query, schema: {type: integer}}
         - {name: item_id, in: query, schema: {type: integer}}
-        - {name: q, in: query, description: 'Match on item name, SKU, brand or model.', schema: {type: string}}
+        - {name: q, in: query, description: 'Match on item name, SKU, or a searchable attribute value (a brand is one).', schema: {type: string}}
       responses:
         '200':
           description: Page of stock balances with cost.
@@ -1313,6 +1275,51 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '409': {$ref: '#/components/responses/Conflict'}
   /api/v1/assignments/:
+    get:
+      tags:
+      - dispatches
+      operationId: assignmentsList
+      summary: List assignments with their status
+      description: B14.8 (CR7). Warehouse to branch dispatches in the assignment words `pending`, `approved`, `rejected`,
+        with quantities, who assigned, who decided and why. A rejection shows as `returned_to_unassigned`. SA sees
+        all, WA the own warehouse, central every warehouse, BA only incoming assignments of the own branch (another
+        `branch_id` is 403 `wrong_branch`). FS 403.
+      x-permission: SA all, WA own warehouse, central every warehouse, BA own branch incoming (matrix M9, action dispatches.view);
+        FS 403
+      parameters:
+      - name: branch_id
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      - name: status
+        in: query
+        schema:
+          enum:
+          - pending
+          - approved
+          - rejected
+          type: string
+      - name: warehouse_id
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+      responses:
+        '200':
+          description: Page of assignments, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedAssignmentList'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
     post:
       tags: [dispatches]
       operationId: assignmentsCreate
@@ -1370,6 +1377,352 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/items/bulk-minimum/:
+    post:
+      tags:
+      - items
+      operationId: itemsBulkMinimum
+      summary: Set the minimum price of many items at once
+      description: 'B14.20 (CR8). One atomic operation: every line sets the base minimum of an item that already has
+        a maximum; the minimum may not exceed that maximum. All or nothing; one audit event per changed item.'
+      x-permission: SA, WA (action prices.manage); BA, FS, central 403
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BulkMinimum'
+      responses:
+        '200':
+          description: Result per item.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BulkMinimumResult'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/items/missing-minimum/:
+    get:
+      tags:
+      - items
+      operationId: itemsMissingMinimum
+      summary: Items that cannot be sold yet because no minimum is set
+      description: B14.20 (CR8). Lists every non-discontinued item with a price but no minimum, or with no price at
+        all, so the go-live checklist (B11.6) can be cleared.
+      x-permission: SA, WA (action prices.manage); BA, FS, central 403
+      parameters:
+      - name: category_id
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      - name: q
+        in: query
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Page of items without a minimum.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedMissingMinimumList'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/public/items/:
+    get:
+      tags:
+      - public
+      operationId: publicItemsList
+      summary: Public catalogue (no login, throttled)
+      description: 'B14.17 (CR1, CR6, CR8). Only Active items flagged for the website that have a price. Shows the
+        maximum price of the chosen branch (its override, else the base maximum) and whether the item is in stock;
+        never the minimum, cost, quantities or reorder levels. `attr[key]` filters on searchable attributes. Throttled
+        per client address: 429 with `Retry-After`.'
+      x-permission: public
+      security: []
+      parameters:
+      - name: attr[key]
+        in: query
+        schema:
+          type: string
+        description: Filter on a searchable attribute.
+      - name: branch_id
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+      - name: category_id
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+      - name: in_stock
+        in: query
+        schema:
+          enum:
+          - 'true'
+          - 'false'
+          type: string
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      - name: q
+        in: query
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Page of catalogue items.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedPublicItemList'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/sales/{id}/receipts/:
+    get:
+      tags:
+      - sales
+      operationId: salesReceipts
+      summary: The frozen receipt (and credit note) of a sale
+      description: B14.11 and B14.14 (CR5b). The immutable receipt snapshot issued with the sale, plus the credit
+        note once the sale is cancelled. The snapshot holds shop, branch, time, staff, customer, items with category
+        and key attributes, quantity, actual price and totals; never the minimum, the cost or a discount against the
+        range. A sale of another branch (BA, FS) is 404.
+      x-permission: SA all, BA own branch, FS own branch (action sales.record); WA and central 403
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Receipts of the sale, oldest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Receipt'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/receipts/{number}/pdf/:
+    get:
+      tags:
+      - sales
+      operationId: receiptsPdf
+      summary: Download a receipt or credit note as a PDF
+      description: B14.13 (CR5b). The PDF is drawn from the frozen receipt snapshot only (number, shop, branch, time in
+        Africa/Accra, staff, customer, items with key attributes, quantity, actual price, total), so it never shows the
+        minimum, the cost or a discount against the range, and later price or name changes do not alter it. Anyone who can
+        view the sale may download it (SA any branch, BA and FS the own branch); a receipt of another branch answers 404
+        exactly like a missing one. Every download writes a `receipt_downloaded` audit event (who, which receipt; no
+        customer details). The answer is `application/pdf` with `Content-Disposition` attachment and `Cache-Control`
+        no-store; an `Accept` header is ignored.
+      x-permission: SA any branch, BA own branch, FS own branch (action receipts.download); WA and central 403
+      parameters:
+      - name: number
+        in: path
+        required: true
+        description: Receipt or credit note number, for example RCP-000001 or CRN-000001.
+        schema: {type: string}
+      responses:
+        '200':
+          description: The receipt PDF.
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/reports/sales/:
+    get:
+      tags:
+      - reports
+      operationId: reportsSales
+      summary: Sales report (JSON, PDF, CSV or XLSX)
+      description: 'B14.15 (CR5c). Sales of whole Africa/Accra days from `date_from` to `date_to` inclusive (at most 366 days),
+        summed from sale lines inside the caller''s scope (the filter is in the query, not applied afterwards). Totals count
+        completed sales only; cancelled sales are reported apart (`cancelled_count`, `cancelled_total`). `list_total` is the
+        list (maximum) price at the time of sale times quantity, `discount_total` the amount given below the list price, and
+        `net_total` what customers paid; every breakdown (by item, category, staff, branch, payment method, day) adds up
+        to the same `net_total`. Without `export` the answer is JSON; with `export` it is the file (`pdf`, `csv`, `xlsx`;
+        text cells that could run as spreadsheet formulas are neutralised). Never carries the minimum price or cost. Every
+        generation writes a `report_generated` audit event (filters, format, row counts and a SHA-256 of the file sent).
+        The stored, immutable history of generated files is B15.3.'
+      x-permission: SA all branches (optional `branch`), BA own branch (another `branch` is 403 `wrong_branch`) (action reports.sales); WA, FS and central 403
+      parameters:
+      - {name: date_from, in: query, required: true, schema: {type: string, format: date}}
+      - {name: date_to, in: query, required: true, schema: {type: string, format: date}}
+      - {name: branch, in: query, schema: {type: integer, minimum: 1}}
+      - {name: category_id, in: query, schema: {type: integer, minimum: 1}}
+      - {name: item_id, in: query, schema: {type: integer, minimum: 1}}
+      - {name: staff_id, in: query, schema: {type: integer, minimum: 1}}
+      - {name: payment_method, in: query, schema: {type: string}}
+      - $ref: '#/components/parameters/ReportExport'
+      responses:
+        '200':
+          $ref: '#/components/responses/ReportDocument'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/reports/stock/:
+    get:
+      tags:
+      - reports
+      operationId: reportsStock
+      summary: Stock report (JSON, PDF, CSV or XLSX)
+      description: 'B14.16 (CR5c). Levels now (per category, and per item and location: on hand, reserved, available,
+        quarantined, reorder level, `low` and `zero` flags) and the ledger movements of the period per location and kind
+        (opening, in, out, closing, and per kind: opening_balance, supplier_receipt, sale, assignment, transfer and the other
+        movement types). An assignment is a warehouse to branch dispatch, a transfer any other dispatch; opening + in - out
+        = closing always. Warehouse stock is the rows whose `location_kind` is warehouse. Filters: `location_id`,
+        `category_id`, `q`, `flag` (low or zero). Output formats and audit as in `reportsSales`. Never carries cost or price.'
+      x-permission: SA all locations, WA the own warehouse and every branch, central every warehouse, BA own branch (action reports.stock); FS 403
+      parameters:
+      - {name: date_from, in: query, required: true, schema: {type: string, format: date}}
+      - {name: date_to, in: query, required: true, schema: {type: string, format: date}}
+      - {name: location_id, in: query, schema: {type: integer, minimum: 1}}
+      - {name: category_id, in: query, schema: {type: integer, minimum: 1}}
+      - {name: q, in: query, schema: {type: string, maxLength: 100}}
+      - {name: flag, in: query, schema: {type: string, enum: [low, zero]}}
+      - $ref: '#/components/parameters/ReportExport'
+      responses:
+        '200':
+          $ref: '#/components/responses/ReportDocument'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/stock/branch-reconciliation/:
+    get:
+      tags:
+      - stock
+      operationId: stockBranchReconciliation
+      summary: Branch stock with no warehouse source
+      description: 'B14.9 (CR7). Per branch and item: quantity entered by CSV opening balance and credited back by
+        cancelled sales, which has no warehouse source, and the quantity received from warehouses. Read only. SA,
+        WA and central see every branch; BA the own branch (another `branch_id` is 403 `wrong_branch`); FS 403. New
+        branch opening-balance imports are blocked by default.'
+      x-permission: SA, WA, central all branches; BA own branch (action reports.stock); FS 403
+      parameters:
+      - name: branch_id
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      - name: q
+        in: query
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Page of reconciliation rows.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedReconciliationRowList'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/warehouse/summary/:
+    get:
+      tags:
+      - warehouse
+      operationId: warehouseSummary
+      summary: 'Warehouse stock per item: total, unassigned, in transit, assigned'
+      description: 'B13.14 (CR7). One row per item with total, unassigned, on hold, in transit and assigned quantities
+        and the assignments per branch, plus `low_stock` and `zero_stock` flags. Filters: `q`, `category_id`, `status`,
+        `flag`, `warehouse_id` and `attr[key]`. BA sees only the assignments of the own branch; FS 403. Never carries
+        cost.'
+      x-permission: SA, WA own warehouse, central every warehouse; BA own-branch assignments only (action warehouse.view);
+        FS 403
+      parameters:
+      - name: attr
+        in: query
+        schema:
+          type: object
+          additionalProperties:
+            type: string
+        description: 'Attribute filters on searchable attributes: `attr[key]=value` (text equals; number, decimal,
+          date equals; boolean true or false; select one of; multiselect holds every value, the parameter may repeat),
+          and `attr[key][min]`, `attr[key][max]` for number, decimal and date. Unknown or non-searchable keys are
+          400.'
+      - name: category_id
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+      - name: flag
+        in: query
+        schema:
+          enum:
+          - low
+          - zero
+          type: string
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      - name: q
+        in: query
+        schema:
+          type: string
+      - name: status
+        in: query
+        schema:
+          enum:
+          - draft
+          - active
+          type: string
+      - name: warehouse_id
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+      responses:
+        '200':
+          description: Page of summary rows.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedWarehouseSummaryRowList'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/stock-adjustments/:
     get:
       tags: [warehouse]
@@ -1775,8 +2128,11 @@ paths:
       summary: Record a sale in the working branch (deducts stock)
       description: |
         One atomic operation: sale, lines, stock deduction, ledger rows and audit rows commit together.
-        The price always comes from the price list; the client never sends one. Only Active items with a
-        selling price can be sold (an item without a price is 400 on that line, OQ-21). A quantity above
+        Each line may carry `unit_price` (the actual price, default the selling branch's effective maximum),
+        refused with 400 outside the branch's effective [min, max] for every role. The message says only that
+        the price is outside the allowed range: it never states the minimum or the maximum (owner decision
+        2026-12-04). A `customer` (name and phone) is required and linked by phone (B13.16). Only Active items
+        with a selling price and a minimum can be sold (an item without one is 400 on that line, OQ-21, B13.17). A quantity above
         the available stock is 409 `insufficient_stock` and nothing is written. The branch is the
         caller's working branch (BA fixed; FS and SA the chosen one, else 403 `wrong_branch`).
       x-permission: SA, BA, FS at the working branch (table row 36)
@@ -1822,7 +2178,8 @@ paths:
       summary: Cancel a completed sale (reversal, original stays visible)
       description: |
         A reason is required. The stock returns through reversal ledger rows linked to the original rows;
-        the sale becomes `cancelled`. A sale that is not `completed` is 409 `conflict`. A sale of another
+        the sale becomes `cancelled` and a numbered credit note is issued (`credit_note_number`, B14.14); the original
+        receipt is never changed. A sale that is not `completed` is 409 `conflict`. A sale of another
         branch (BA) is 404. FS and WA are 403.
       x-permission: SA, BA own branch (table row 39)
       parameters:
@@ -1898,6 +2255,103 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
 
+  /api/v1/customers/:
+    get:
+      tags: [customers]
+      operationId: customerList
+      summary: List customers, newest first, optional search by name or phone
+      description: |
+        SA and WA see every customer. BA and FS see only customers with at least one sale (any status) at their
+        own branch (BA permanent branch, FS the working branch; FS without a working branch see none).
+        central_warehouse is 403. Never carries cost or a minimum price.
+      x-permission: SA, WA, BA own branch, FS own working branch (matrix M25, customers.view)
+      parameters:
+        - {name: limit, in: query, schema: {type: integer, minimum: 1}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0}}
+        - {name: search, in: query, description: Part of a name or of the stored phone number., schema: {type: string}}
+      responses:
+        '200':
+          description: Page of customers (limit and offset envelope `count`, `next`, `previous`, `results`).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, next, previous, results]
+                properties:
+                  count: {type: integer}
+                  next: {type: string, nullable: true}
+                  previous: {type: string, nullable: true}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/Customer'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/customers/{id}/:
+    get:
+      tags: [customers]
+      operationId: customerRetrieve
+      summary: Read one customer
+      description: A customer outside the caller's scope is 404 `not_found`, the same as an id that does not exist.
+      x-permission: SA, WA, BA own branch, FS own working branch (matrix M25, customers.view)
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+      responses:
+        '200':
+          description: The customer.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Customer'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    patch:
+      tags: [customers]
+      operationId: customerUpdate
+      summary: Edit a customer's name or email
+      description: The phone number is the identity and cannot be edited. Every edit is audited by field names, without personal details. BA, FS and central_warehouse are 403.
+      x-permission: SA, WA (matrix M26, customers.edit)
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CustomerUpdate'}
+      responses:
+        '200':
+          description: The updated customer.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Customer'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/customers/{id}/sales/:
+    get:
+      tags: [customers]
+      operationId: customerSalesHistory
+      summary: A customer's sales history and summary
+      description: |
+        Every sale of the customer newest first, cancelled ones included and flagged by `status`. The summary
+        counts completed sales only (sales count, lifetime spend, average sale, first and last purchase,
+        branches used). BA and FS see only their own branch's sales and totals; SA and WA see all. Out of scope
+        is 404. Never carries cost or a minimum price.
+      x-permission: SA, WA, BA own branch, FS own working branch (matrix M25, customers.view)
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+      responses:
+        '200':
+          description: The customer, the summary and the sales.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CustomerSalesHistory'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+
   /api/v1/item-imports/:
     post:
       tags: [imports]
@@ -1908,11 +2362,12 @@ paths:
         `dry_run` is required: `true` validates and reports, writes nothing; `false` commits, but only when
         the file has no errors (all or nothing). Always 200 with a report; `committed` says what happened and
         `errors[].row` is the CSV row (header = row 1). Columns: `opening_quantity` and `unit_cost` (both
-        required), `sku` (an existing SKU is reused unchanged; item columns are then ignored), `name`,
-        `category`, `brand` (needed for a new SKU, created as Draft), and the optional attribute columns
-        `subtype`, `model_name`, `mpn`, `condition`, `grade` (each fills the attribute of the same key; a category
-        without that attribute, or a value it does not allow, refuses the row), `selling_price` (new items, SA and WA; a legacy single price, stored as the range min = max until B14.10), `reorder_level`, `bin_label`
-        (warehouse only). The unit cost feeds the average cost before the opening balance is posted as
+        required), `sku` (an existing SKU is reused unchanged; item columns are then ignored), `category` (needed
+        for a new SKU, created as Draft), any attribute key of that category as a column (a brand is one; a category
+        without that attribute, or a value it does not allow, refuses the row), `min_price` and `max_price` (new
+        items, SA and WA; a maximum alone leaves the item needing a minimum, a minimum alone is refused),
+        `reorder_level`, `bin_label` (warehouse only). The legacy columns `name`, `brand` and `selling_price` are
+        dropped (B14.10): they are refused as unknown unless a category defines an attribute of that key. The unit cost feeds the average cost before the opening balance is posted as
         `opening_balance` ledger rows. At most 2 MB and 5000 rows.
       x-permission: SA, WA (table rows 19, 20)
       parameters:
@@ -1967,6 +2422,11 @@ components:
         Optional view filter for the Super Admin, who works across all branches and sees all of them by
         default. Ignored for roles with a fixed location (the server scope applies).
       schema: {type: integer, minimum: 1}
+    ReportExport:
+      name: export
+      in: query
+      description: Omit for JSON. `pdf`, `csv` or `xlsx` returns the file as an attachment.
+      schema: {type: string, enum: [pdf, csv, xlsx]}
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -1974,6 +2434,17 @@ components:
       description: A new UUID per user action. Resend the same value when retrying.
       schema: {type: string, format: uuid}
   responses:
+    ReportDocument:
+      description: The report as JSON, or as a file when `export` is given.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ReportDocument'}
+        application/pdf:
+          schema: {type: string, format: binary}
+        text/csv:
+          schema: {type: string}
+        application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+          schema: {type: string, format: binary}
     ValidationError:
       description: Bad input. `errors[].field` names the field at fault.
       content:
@@ -2444,19 +2915,6 @@ components:
       required: [ids]
       properties:
         ids: {type: array, minItems: 1, items: {type: integer, minimum: 1}}
-    Brand:
-      type: object
-      required: [id, name, is_active]
-      properties:
-        id: {type: integer}
-        name: {type: string}
-        is_active: {type: boolean}
-    BrandWrite:
-      type: object
-      description: '`name` is required on create. Both fields optional on PATCH.'
-      properties:
-        name: {type: string, minLength: 1, maxLength: 100}
-        is_active: {type: boolean}
     DynamicAttributes:
       type: object
       additionalProperties: true
@@ -2479,14 +2937,12 @@ components:
         updated_at: {type: string, format: date-time}
     Item:
       type: object
-      required: [id, sku, name, category_id, brand_id, unit_of_measure, status, dynamic_attributes, show_on_website, needs_minimum]
+      required: [id, sku, name, category_id, unit_of_measure, status, dynamic_attributes, show_on_website, needs_minimum]
       properties:
         id: {type: integer}
         sku: {type: string, example: SKU-000001}
         name: {type: string}
         category_id: {type: integer}
-        brand_id: {type: integer}
-        brand_name: {type: string, readOnly: true}
         description: {type: string}
         unit_of_measure: {type: string, enum: [piece]}
         status: {$ref: '#/components/schemas/ItemStatus'}
@@ -2494,12 +2950,25 @@ components:
         image_url: {type: string, nullable: true}
         show_on_website: {type: boolean}
         search_keywords: {type: string}
-        min_price: {allOf: [{$ref: '#/components/schemas/Money'}], nullable: true, description: 'B13.6 (CR2 M4, CR8). Present only where the caller may see a minimum: SA and WA get the base range, BA and FS the effective range of their own working branch. ABSENT for every other role. Null while no minimum has been entered (B13.17).'}
-        max_price: {allOf: [{$ref: '#/components/schemas/Money'}], nullable: true, description: 'The list price (the base range maximum; for BA and FS the effective maximum of their working branch). Null until a price is set.'}
+        min_price: {allOf: [{$ref: '#/components/schemas/Money'}], nullable: true, description: 'B13.6 (CR2 M4, CR8). Present only where the caller may see a minimum: SA and WA get the base range, BA the effective range of the own branch (owner decision 2026-12-04). ABSENT for Front Staff, central_warehouse, the view of another branch and the public API. Null while no minimum has been entered (B13.17).'}
+        max_price: {allOf: [{$ref: '#/components/schemas/Money'}], nullable: true, description: 'The list price (the base range maximum; for BA and FS the effective maximum of their working branch; the only price Front Staff see). Null until a price is set.'}
         needs_minimum: {type: boolean, description: 'B13.17 (owner OQ-54): the item has a price but no minimum, so a sale line for it is refused until SA or WA enter one.'}
+        list_columns:
+          type: array
+          description: 'B13.13: the value of each active attribute of the item category that has `show_in_list`, in display order.'
+          items: {$ref: '#/components/schemas/ListColumn'}
         selling_price: {allOf: [{$ref: '#/components/schemas/Money'}], nullable: true, deprecated: true, readOnly: true, description: Read-only alias of max_price during the transition. An item cannot be sold while it is null (OQ-21).}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
+    ListColumn:
+      type: object
+      required: [key, name, data_type, unit, value]
+      properties:
+        key: {type: string}
+        name: {type: string}
+        data_type: {type: string, enum: [text, number, decimal, boolean, select, multiselect, date]}
+        unit: {type: string}
+        value: {nullable: true, description: 'The stored value (any JSON type), null when the item has none.'}
     ItemWithCost:
       description: '`Item` plus cost. Returned only to SA and WA (cost-bearing operations).'
       allOf:
@@ -2518,12 +2987,11 @@ components:
         create: `category_id`. All optional on PATCH. Changing `category_id` clears `dynamic_attributes`. The name is
         derived by the server from the category and its main attributes (the SKU when there are none) and recomputed on
         every save. `name`, `description`, `show_on_website`, `search_keywords`, `key_specs` and `selling_price` are
-        refused (400 naming the field). `brand_id` stays optional until the brand is removed (B14.3): without it the
-        item gets the brand `Unbranded`.
+        refused (400 naming the field), and so is `brand_id`: the brand is an ordinary attribute now (B14.3), sent in
+        `dynamic_attributes`.
       properties:
         sku: {type: string, description: Optional on create (an imported SKU is kept unchanged). Rejected on PATCH once used.}
         category_id: {type: integer}
-        brand_id: {type: integer}
         dynamic_attributes: {$ref: '#/components/schemas/DynamicAttributes'}
         min_price: {allOf: [{$ref: '#/components/schemas/Money'}], description: 'Base range minimum, above 0 and at most max_price. SA and WA only (403 otherwise).'}
         max_price: {allOf: [{$ref: '#/components/schemas/Money'}], description: 'Base range maximum, the list price. SA and WA only (403 otherwise).'}
@@ -2545,12 +3013,13 @@ components:
                   item_id: {type: integer}
     BranchAvailability:
       type: object
-      required: [branch_id, branch_name, kind, quantity]
+      required: [branch_id, branch_name, kind, quantity, max_price]
       properties:
         branch_id: {type: integer, description: The location id (branch or warehouse).}
         branch_name: {type: string}
         kind: {type: string, enum: [branch, warehouse], description: v0.8.0.}
         quantity: {type: integer, minimum: 0, description: Available (on hand minus reserved).}
+        max_price: {allOf: [{$ref: '#/components/schemas/Money'}], nullable: true, description: 'B14.7: the maximum (list) price at that location; null while the item has no price. Never a minimum.'}
     MovementType:
       type: string
       enum: [supplier_receipt, opening_balance, dispatch, dispatch_receipt, resolution_return, resolution_loss, resolution_damage, sale, sale_cancellation, dispatch_return, adjustment_damage, adjustment_loss, adjustment_found, adjustment_count]
@@ -2838,9 +3307,11 @@ components:
     Sale:
       type: object
       description: Never carries cost (the cost snapshot is kept server-side).
-      required: [id, reference, location, staff, status, payment_method, customer, total, sold_at, lines, cancellation]
+      required: [id, reference, location, staff, status, payment_method, customer, total, sold_at, lines, cancellation, receipt_number, credit_note_number]
       properties:
         id: {type: integer}
+        receipt_number: {type: string, nullable: true, example: RCP-000001, description: 'B14.11: the number of the frozen receipt; null for sales recorded before CR5.'}
+        credit_note_number: {type: string, nullable: true, example: CRN-000001, description: 'B14.14: set once the sale is cancelled (voided).'}
         reference: {type: string, pattern: '^SAL-\d{6,}$', example: SAL-000001}
         location: {$ref: '#/components/schemas/Branch'}
         staff: {$ref: '#/components/schemas/LoginId'}
@@ -2885,6 +3356,64 @@ components:
                 cancelled_by: {$ref: '#/components/schemas/LoginId'}
                 cancelled_role: {type: string}
                 cancelled_at: {type: string, format: date-time}
+    Customer:
+      type: object
+      required: [id, reference, name, phone, email, consent_text, consent_at, created_at, updated_at]
+      properties:
+        id: {type: integer}
+        reference: {type: string, example: CUS-000001}
+        name: {type: string}
+        phone: {type: string, example: '+233241234567', description: Canonical form; the identity of the customer.}
+        email: {type: string}
+        consent_text: {type: string}
+        consent_at: {type: string, format: date-time, nullable: true}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    CustomerUpdate:
+      type: object
+      properties:
+        name: {type: string, minLength: 1, maxLength: 200}
+        email: {type: string, format: email, maxLength: 254}
+    CustomerSalesHistory:
+      type: object
+      required: [customer, summary, sales]
+      properties:
+        customer: {$ref: '#/components/schemas/Customer'}
+        summary:
+          type: object
+          required: [sales_count, lifetime_spend, average_sale, first_purchase_at, last_purchase_at, branches_used]
+          properties:
+            sales_count: {type: integer, description: Completed sales only.}
+            lifetime_spend: {$ref: '#/components/schemas/Money'}
+            average_sale: {$ref: '#/components/schemas/Money'}
+            first_purchase_at: {type: string, format: date-time, nullable: true}
+            last_purchase_at: {type: string, format: date-time, nullable: true}
+            branches_used: {type: array, items: {type: string}, description: Branch names of the completed sales.}
+        sales:
+          type: array
+          items:
+            type: object
+            required: [id, reference, branch_name, status, total, sold_at, payment_method, lines]
+            properties:
+              id: {type: integer}
+              reference: {type: string, example: SAL-000001}
+              branch_name: {type: string}
+              status: {$ref: '#/components/schemas/SaleStatus'}
+              total: {$ref: '#/components/schemas/Money'}
+              sold_at: {type: string, format: date-time}
+              payment_method: {type: string}
+              lines:
+                type: array
+                items:
+                  type: object
+                  required: [item_id, sku, item_name, quantity, unit_price, line_total]
+                  properties:
+                    item_id: {type: integer}
+                    sku: {type: string}
+                    item_name: {type: string}
+                    quantity: {type: integer}
+                    unit_price: {$ref: '#/components/schemas/Money'}
+                    line_total: {$ref: '#/components/schemas/Money'}
     ItemImportRequest:
       type: object
       required: [file, dry_run]
@@ -2937,3 +3466,425 @@ components:
                   line_total: {$ref: '#/components/schemas/Money'}
                   min_price: {allOf: [{$ref: '#/components/schemas/Money'}], description: 'B13.8: the minimum in force when sold. Super Admin only (this variant).'}
                   unit_cost: {$ref: '#/components/schemas/Money'}
+    Assignment:
+      description: 'One assignment of warehouse stock to a branch (B14.8, CR7): a dispatch from a warehouse to a branch,
+
+        with its status in the assignment words (pending, approved, rejected), quantities, who assigned, who
+
+        decided and why. A rejection shows as returned to the warehouse''s unassigned stock.'
+      properties:
+        assigned_at:
+          format: date-time
+          type: string
+        assigned_by:
+          type: string
+        branch:
+          $ref: '#/components/schemas/Branch'
+        decided_at:
+          format: date-time
+          nullable: true
+          type: string
+        decided_by:
+          nullable: true
+          type: string
+        decision_note:
+          nullable: true
+          type: string
+        id:
+          type: integer
+        lines:
+          items:
+            $ref: '#/components/schemas/AssignmentLine'
+          type: array
+        partial:
+          type: boolean
+        reference:
+          type: string
+        returned_to_unassigned:
+          type: boolean
+        status:
+          type: string
+        warehouse:
+          $ref: '#/components/schemas/Branch'
+      required:
+      - assigned_at
+      - assigned_by
+      - branch
+      - decided_at
+      - decided_by
+      - decision_note
+      - id
+      - lines
+      - partial
+      - reference
+      - returned_to_unassigned
+      - status
+      - warehouse
+      type: object
+    AssignmentLine:
+      properties:
+        id:
+          type: integer
+        item_id:
+          type: integer
+        item_name:
+          type: string
+        quantity:
+          type: integer
+        quantity_accepted:
+          nullable: true
+          type: integer
+        quantity_rejected:
+          nullable: true
+          type: integer
+        sku:
+          type: string
+      required:
+      - id
+      - item_id
+      - item_name
+      - quantity
+      - quantity_accepted
+      - quantity_rejected
+      - sku
+      type: object
+    BulkMinimum:
+      properties:
+        lines:
+          items:
+            $ref: '#/components/schemas/BulkMinimumLine'
+          type: array
+        reason:
+          type: string
+      required:
+      - lines
+      type: object
+    BulkMinimumLine:
+      properties:
+        item_id:
+          minimum: 1
+          type: integer
+        min_price:
+          $ref: '#/components/schemas/Money'
+      required:
+      - item_id
+      - min_price
+      type: object
+    BulkMinimumResult:
+      properties:
+        changed:
+          type: integer
+        items:
+          items:
+            $ref: '#/components/schemas/BulkMinimumResultLine'
+          type: array
+        requested:
+          type: integer
+      required:
+      - changed
+      - items
+      - requested
+      type: object
+    BulkMinimumResultLine:
+      properties:
+        item_id:
+          type: integer
+        min_price:
+          $ref: '#/components/schemas/Money'
+        old_min_price:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+        sku:
+          type: string
+      required:
+      - item_id
+      - min_price
+      - old_min_price
+      - sku
+      type: object
+    MissingMinimum:
+      properties:
+        category_id:
+          type: integer
+        id:
+          type: integer
+        max_price:
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+        name:
+          type: string
+        problem:
+          type: string
+        sku:
+          type: string
+        status:
+          type: string
+      required:
+      - category_id
+      - id
+      - max_price
+      - name
+      - problem
+      - sku
+      - status
+      type: object
+    PaginatedAssignmentList:
+      allOf:
+      - $ref: '#/components/schemas/Page'
+      - type: object
+        properties:
+          results:
+            items:
+              $ref: '#/components/schemas/Assignment'
+            type: array
+    PaginatedMissingMinimumList:
+      allOf:
+      - $ref: '#/components/schemas/Page'
+      - type: object
+        properties:
+          results:
+            items:
+              $ref: '#/components/schemas/MissingMinimum'
+            type: array
+    PaginatedPublicItemList:
+      allOf:
+      - $ref: '#/components/schemas/Page'
+      - type: object
+        properties:
+          results:
+            items:
+              $ref: '#/components/schemas/PublicItem'
+            type: array
+    PaginatedReconciliationRowList:
+      allOf:
+      - $ref: '#/components/schemas/Page'
+      - type: object
+        properties:
+          results:
+            items:
+              $ref: '#/components/schemas/ReconciliationRow'
+            type: array
+    PaginatedWarehouseSummaryRowList:
+      allOf:
+      - $ref: '#/components/schemas/Page'
+      - type: object
+        properties:
+          results:
+            items:
+              $ref: '#/components/schemas/WarehouseSummaryRow'
+            type: array
+    PublicCategory:
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+      required:
+      - id
+      - name
+      type: object
+    PublicItem:
+      properties:
+        attributes:
+          type: object
+          additionalProperties: true
+          description: Values of the category's active attributes, by internal key.
+        category:
+          $ref: '#/components/schemas/PublicCategory'
+        id:
+          type: integer
+        image_url:
+          type: string
+          nullable: true
+        in_stock:
+          type: boolean
+        max_price:
+          $ref: '#/components/schemas/Money'
+        name:
+          type: string
+        sku:
+          type: string
+      required:
+      - attributes
+      - category
+      - id
+      - image_url
+      - in_stock
+      - max_price
+      - name
+      - sku
+      type: object
+    ReportDocument:
+      type: object
+      required: [report, title, generated_at, filters, summary, sections]
+      properties:
+        report: {type: string, enum: [sales, stock]}
+        title: {type: string}
+        generated_at: {type: string, format: date-time}
+        filters:
+          type: object
+          additionalProperties: {type: string}
+          description: The period, the scope and the filters applied, as labelled text.
+        summary:
+          type: object
+          description: 'Totals. Sales: sales_count, units, list_total, discount_total, net_total (money) and cancelled_count,
+            cancelled_total. Stock: stock_rows, on_hand, reserved, available, quarantined, low_rows, zero_rows.'
+          additionalProperties: true
+        sections:
+          type: object
+          description: 'Named tables of rows. Sales: by_item, by_category, by_staff, by_branch, by_payment_method, by_day.
+            Stock: by_category, levels, locations, movements. Money is a 2 decimal string, quantities are integers.'
+          additionalProperties:
+            type: array
+            items: {type: object, additionalProperties: true}
+    Receipt:
+      properties:
+        issued_at:
+          format: date-time
+          type: string
+        kind:
+          $ref: '#/components/schemas/ReceiptKind'
+        number:
+          type: string
+        snapshot:
+          type: object
+          description: 'Frozen at issue: kind, shop, branch, sale_reference, sold_at (UTC), staff, customer, payment_method,
+            lines (sku, item_name, category, attributes, quantity, unit_price, line_total), total, and original_receipt
+            on a credit note. Never the minimum, cost or a discount.'
+          additionalProperties: true
+      required:
+      - number
+      - kind
+      - issued_at
+      - snapshot
+      type: object
+    ReconciliationRow:
+      properties:
+        branch_id:
+          type: integer
+        branch_name:
+          type: string
+        cancel_credits:
+          description: Credited back by cancelling sales at the branch.
+          type: integer
+        flags:
+          items:
+            $ref: '#/components/schemas/ReconciliationFlag'
+          type: array
+        item_id:
+          type: integer
+        item_name:
+          type: string
+        on_hand:
+          type: integer
+        opening_balance:
+          description: Entered by CSV opening balance at the branch.
+          type: integer
+        received_from_warehouses:
+          description: Accepted from warehouse dispatches.
+          type: integer
+        sku:
+          type: string
+        without_warehouse_source:
+          description: opening_balance + cancel_credits.
+          type: integer
+      required:
+      - branch_id
+      - branch_name
+      - cancel_credits
+      - flags
+      - item_id
+      - item_name
+      - on_hand
+      - opening_balance
+      - received_from_warehouses
+      - sku
+      - without_warehouse_source
+      type: object
+    SummaryAssignment:
+      properties:
+        available:
+          description: On hand minus reserved at the branch.
+          type: integer
+        branch_id:
+          type: integer
+        branch_name:
+          type: string
+        in_transit:
+          description: Open dispatch lines from the warehouse to the branch.
+          type: integer
+        quantity:
+          description: On hand at the branch.
+          type: integer
+      required:
+      - available
+      - branch_id
+      - branch_name
+      - in_transit
+      - quantity
+      type: object
+    WarehouseSummaryRow:
+      properties:
+        assigned:
+          type: integer
+        assignments:
+          items:
+            $ref: '#/components/schemas/SummaryAssignment'
+          type: array
+        category_id:
+          type: integer
+        in_transit:
+          type: integer
+        item_id:
+          type: integer
+        list_columns:
+          items:
+            $ref: '#/components/schemas/ListColumn'
+          type: array
+        low_stock:
+          type: boolean
+        name:
+          type: string
+        on_hold:
+          nullable: true
+          type: integer
+        sku:
+          type: string
+        status:
+          type: string
+        total:
+          nullable: true
+          type: integer
+        unassigned:
+          nullable: true
+          type: integer
+        zero_stock:
+          type: boolean
+      required:
+      - assigned
+      - assignments
+      - category_id
+      - in_transit
+      - item_id
+      - list_columns
+      - low_stock
+      - name
+      - on_hold
+      - sku
+      - status
+      - total
+      - unassigned
+      - zero_stock
+      type: object
+    ReconciliationFlag:
+      type: string
+      enum:
+      - opening_balance
+      - cancel_credit
+    ReceiptKind:
+      type: string
+      enum:
+      - receipt
+      - credit_note

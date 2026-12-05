@@ -48,6 +48,7 @@ INSTALLED_APPS = [
     "audit",
     "notifications",
     "customers",
+    "reports",
 ]
 
 AUTH_USER_MODEL = "accounts.User"
@@ -163,6 +164,11 @@ CORS_ALLOW_HEADERS = (*default_headers, "idempotency-key")
 CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
 
+# B14.9 (CR7): branch stock comes from warehouse assignments. A CSV opening balance AT A BRANCH has no
+# warehouse source, so new ones are refused (400 on `location_id`) unless this is switched on for a
+# controlled go-live load.
+BRANCH_OPENING_IMPORTS_ALLOWED = env.bool("BRANCH_OPENING_IMPORTS_ALLOWED", default=False)
+
 # B13.3: proxies in front of the app (Railway: 1) so the client address is right for lockout, throttles and
 # audit,
 # and the rate limits ("count/period"). A limit of 0 or an empty value is not allowed: change the number
@@ -172,6 +178,7 @@ THROTTLE_RATES = {
     "auth": env("THROTTLE_AUTH", default="20/min"),
     "writes": env("THROTTLE_WRITES", default="240/min"),
     "public": env("THROTTLE_PUBLIC", default="60/min"),
+    "reads": env("THROTTLE_READS", default="60/min"),
 }
 
 REST_FRAMEWORK = {
@@ -195,7 +202,7 @@ REST_FRAMEWORK = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "Payless4Laptops Inventory API",
     "DESCRIPTION": "Inventory & warehouse system. The OpenAPI contract is the frontend's only link.",
-    "VERSION": "0.9.0",
+    "VERSION": "0.11.0",
     "SERVE_INCLUDE_SCHEMA": False,
     "ENUM_NAME_OVERRIDES": {
         "BranchTypeEnum": "branches.models.LocationKind",
