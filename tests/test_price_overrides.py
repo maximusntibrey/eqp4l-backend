@@ -97,7 +97,7 @@ def test_the_bulk_function_answers_many_items_in_one_query(
     other = Item.objects.create(sku="SKU-O2", name="O2", category=item.category)
     ItemPrice.objects.create(item=other, min_price=D("1.00"), max_price=D("2.00"))
     set_(users["sa"], other, [locations["a"]], D("1.50"), D("3.00"))
-    with django_assert_num_queries(2):  # base ranges, overrides
+    with django_assert_num_queries(3):  # base ranges, overrides, running promotions (B15.8)
         got = pricing.effective_ranges([item.pk, other.pk, 99999], locations["a"].pk)
     assert {k: (v.min_price, v.max_price, v.source) for k, v in got.items()} == {
         item.pk: (D("80.00"), D("100.00"), "base"),

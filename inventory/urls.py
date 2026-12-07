@@ -1,6 +1,6 @@
 from django.urls import path
 
-from inventory import category_views, import_views, price_views, public_views, stock_views, views
+from inventory import category_views, image_views, import_views, price_views, public_views, stock_views, views
 
 urlpatterns = [
     path("public/items/", public_views.PublicItemListView.as_view(), name="public-items"),
@@ -32,12 +32,41 @@ urlpatterns = [
     ),
     path("items/<int:id>/", views.ItemDetailView.as_view(), name="item-detail"),
     path("items/<int:id>/status/", views.ItemStatusView.as_view(), name="item-status"),
+    path("items/<int:id>/images/", image_views.ItemImagesView.as_view(), name="item-images"),
+    path("items/<int:id>/images/order/", image_views.ItemImageOrderView.as_view(), name="item-images-order"),
+    path(
+        "items/<int:id>/images/<int:image_id>/",
+        image_views.ItemImageDetailView.as_view(),
+        name="item-image-detail",
+    ),
     path("items/<int:id>/image/", views.ItemImageView.as_view(), name="item-image"),
     path("items/<int:id>/branch-availability/", stock_views.BranchAvailabilityView.as_view()),
     path(
         "items/<int:id>/price-overrides/",
         price_views.BranchOverrideListView.as_view(),
         name="price-overrides",
+    ),
+    path("price-requests/", price_views.PriceRequestListCreateView.as_view(), name="price-requests"),
+    path(
+        "price-requests/<int:id>/withdraw/",
+        price_views.PriceRequestWithdrawView.as_view(),
+        name="price-request-withdraw",
+    ),
+    path(
+        "price-requests/<int:id>/approve/",
+        price_views.PriceRequestApproveView.as_view(),
+        name="price-request-approve",
+    ),
+    path(
+        "price-requests/<int:id>/reject/",
+        price_views.PriceRequestRejectView.as_view(),
+        name="price-request-reject",
+    ),
+    path("items/<int:id>/price-windows/", price_views.PriceWindowListView.as_view(), name="price-windows"),
+    path(
+        "items/<int:id>/price-windows/<int:window_id>/",
+        price_views.PriceWindowDetailView.as_view(),
+        name="price-window-detail",
     ),
     path(
         "items/<int:id>/price-overrides/<int:branch_id>/",

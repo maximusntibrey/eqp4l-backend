@@ -89,7 +89,17 @@ def test_shows_the_maximum_only_and_never_the_minimum_cost_or_quantity(
         ):
             assert word not in text, (params, word)
     row = anon.get(URL, {"q": "PUB-1"}).json()["results"][0]
-    assert set(row) == {"id", "sku", "name", "category", "attributes", "image_url", "max_price", "in_stock"}
+    assert set(row) == {
+        "id",
+        "sku",
+        "name",
+        "category",
+        "attributes",
+        "image_url",
+        "image_urls",
+        "max_price",
+        "in_stock",
+    }
     assert row["max_price"] == "1000.00"
 
 
