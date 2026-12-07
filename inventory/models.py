@@ -5,6 +5,7 @@ from django.conf import settings
 from django.contrib.postgres.indexes import GinIndex
 from django.db import models
 from django.db.models.functions import Lower
+from django.utils import timezone
 
 from config.dbutils import choice_check
 
@@ -83,7 +84,7 @@ class Item(models.Model):
     unit_of_measure = models.CharField(max_length=20, default="piece")
     status = models.CharField(max_length=20, choices=ItemStatus.choices, default=ItemStatus.DRAFT)
     dynamic_attributes = models.JSONField(default=dict, blank=True)  # CR1: dynamic attribute values
-    image = models.CharField(max_length=255, blank=True)
+    image = models.CharField(max_length=255, blank=True)  # the cover: the first visible ItemImage (B15.9)
     show_on_website = models.BooleanField(default=False)
     search_keywords = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -167,6 +168,45 @@ class BranchPrice(models.Model):
         ]
 
 
+class PriceWindow(models.Model):
+    """B15.8 (CR6): a dated price range (a promotion) for one item, for one branch or for every branch.
+
+    It applies on every Africa/Accra day from `starts_on` to `ends_on` inclusive, and beats the branch
+    override
+    and the base range while it runs; before and after, those apply again. Never edited: cancel and add a new
+    one. A branch window beats an all-branches window."""
+
+    item = models.ForeignKey(Item, on_delete=models.PROTECT, related_name="price_windows")
+    location = models.ForeignKey(
+        "branches.Location", null=True, blank=True, on_delete=models.PROTECT, related_name="+"
+    )  # a branch, or null for every branch
+    min_price = models.DecimalField(max_digits=12, decimal_places=2)
+    max_price = models.DecimalField(max_digits=12, decimal_places=2)
+    starts_on = models.DateField()
+    ends_on = models.DateField()
+    reason = models.CharField(max_length=200)
+    created_at = models.DateTimeField(auto_now_add=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="+"
+    )
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(min_price__gt=0), name="price_windows_min_positive"),
+            models.CheckConstraint(
+                condition=models.Q(max_price__gte=models.F("min_price")), name="price_windows_min_le_max"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(ends_on__gte=models.F("starts_on")), name="price_windows_dates_ordered"
+            ),
+        ]
+        indexes = [models.Index(fields=["item", "starts_on", "ends_on"], name="price_windows_item_dates_idx")]
+
+
 class ItemCost(models.Model):
     """Average cost per SKU across all locations, numeric(14,4) (OQ-16). Never serialised for BA or FS."""
 
@@ -228,3 +268,70 @@ class ImportBatch(models.Model):
         constraints = [
             models.CheckConstraint(condition=models.Q(row_count__gte=0), name="import_rows_non_negative")
         ]
+
+
+class ItemImage(models.Model):
+    """B15.9 (CR1): one of an item's pictures. `position` orders them (lowest first); a hidden picture stays
+    in the database and on disk but is not shown. `Item.image` always names the first visible one."""
+
+    item = models.ForeignKey(Item, on_delete=models.PROTECT, related_name="images")
+    path = models.CharField(max_length=255)
+    position = models.IntegerField()
+    is_hidden = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta:
+        ordering = ["position", "id"]
+        indexes = [models.Index(fields=["item", "position"], name="item_images_order_idx")]
+
+
+class PriceRequestStatus(models.TextChoices):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    WITHDRAWN = "withdrawn"
+
+
+class PriceChangeRequest(models.Model):
+    """B15.7 (CR6b): a Branch Admin asks for a new range for one item at the own branch.
+
+    pending -> approved (an override is created or updated from approval time), rejected (reason), or
+    withdrawn by the requester. One pending request per item per branch (a partial unique constraint)."""
+
+    item = models.ForeignKey(Item, on_delete=models.PROTECT, related_name="price_requests")
+    location = models.ForeignKey("branches.Location", on_delete=models.PROTECT, related_name="+")
+    proposed_max = models.DecimalField(max_digits=12, decimal_places=2)
+    proposed_min = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    reason = models.CharField(max_length=200)
+    status = models.CharField(
+        max_length=10, choices=PriceRequestStatus.choices, default=PriceRequestStatus.PENDING
+    )
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    requested_at = models.DateTimeField(default=timezone.now)
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="+"
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decision_reason = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        constraints = [
+            choice_check("status", PriceRequestStatus, "price_requests_status_valid"),
+            models.UniqueConstraint(
+                fields=["item", "location"],
+                condition=models.Q(status="pending"),
+                name="price_requests_one_pending_per_item_branch",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(proposed_max__gt=0), name="price_requests_max_positive"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(proposed_min__isnull=True)
+                | models.Q(proposed_min__gt=0, proposed_min__lte=models.F("proposed_max")),
+                name="price_requests_min_in_range",
+            ),
+        ]
+        indexes = [models.Index(fields=["status", "-requested_at"], name="price_requests_list_idx")]

@@ -94,6 +94,118 @@ def _adjustment_url(w: dict[str, Any]) -> str:
     return f"/api/v1/stock-adjustments/{made.json()['id']}/"
 
 
+def _share_url(w: dict[str, Any], suffix: str = "") -> str:
+    """A live share of the world's receipt; the token is fixed so the public URL is known."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from sales.models import Receipt, ReceiptShare
+    from sales.sharing import hash_token
+
+    token = "M" * 22
+    now = timezone.now()
+    ReceiptShare.objects.get_or_create(
+        token_hash=hash_token(token),
+        defaults={
+            "receipt": Receipt.objects.get(number=w["receipt"]),
+            "channel": "link",
+            "created_by": w["users"][SA],
+            "created_at": now,
+            "expires_at": now + timedelta(days=3),
+        },
+    )
+    return f"/api/v1/public/receipts/{token}/{suffix}"
+
+
+def _revoke_url(w: dict[str, Any]) -> str:
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from django.utils import timezone
+
+    from sales.models import Receipt, ReceiptShare
+
+    now = timezone.now()
+    row = ReceiptShare.objects.create(
+        receipt=Receipt.objects.get(number=w["receipt"]),
+        token_hash=uuid4().hex + uuid4().hex,
+        channel="link",
+        created_by=w["users"][SA],
+        created_at=now,
+        expires_at=now + timedelta(days=3),
+    )
+    return f"/api/v1/receipts/{w['receipt']}/shares/{row.pk}/revoke/"
+
+
+def _stored_report_url(w: dict[str, Any]) -> str:
+    import hashlib
+    from datetime import date
+
+    from reports.models import GeneratedReport
+
+    content = b"a,b\n1,2\n"
+    row = GeneratedReport.objects.get_or_create(
+        kind="sales",
+        period="daily",
+        period_key="2026-12-04",
+        location=w["a"],
+        file_format="csv",
+        defaults={
+            "date_from": date(2026, 12, 4),
+            "date_to": date(2026, 12, 4),
+            "content": content,
+            "size": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+        },
+    )[0]
+    return f"/api/v1/report-history/{row.pk}/download/"
+
+
+def _pending_request(w: dict[str, Any]) -> int:
+    from inventory.models import PriceChangeRequest
+
+    PriceChangeRequest.objects.filter(item=w["item"], location=w["a"], status="pending").delete()
+    return PriceChangeRequest.objects.create(
+        item=w["item"],
+        location=w["a"],
+        proposed_max=Decimal("3600.00"),
+        proposed_min=Decimal("3400.00"),
+        reason="Matrix",
+        requested_by=w["users"][BA],
+    ).pk
+
+
+def _window_url(w: dict[str, Any]) -> str:
+    from datetime import timedelta
+
+    from inventory.models import PriceWindow
+    from inventory.pricing import accra_today
+
+    row = PriceWindow.objects.create(
+        item=w["item"],
+        location=None,
+        min_price=Decimal("10.00"),
+        max_price=Decimal("20.00"),
+        starts_on=accra_today(),
+        ends_on=accra_today() + timedelta(days=1),
+        reason="Matrix",
+    )
+    return f"/api/v1/items/{w['item'].pk}/price-windows/{row.pk}/"
+
+
+def _two_images(w: dict[str, Any]) -> list[int]:
+    from inventory.models import ItemImage
+
+    while ItemImage.objects.filter(item=w["item"]).count() < 2:
+        ItemImage.objects.create(
+            item=w["item"], path=f"items/m{ItemImage.objects.count()}.png", position=ItemImage.objects.count()
+        )
+    return list(
+        ItemImage.objects.filter(item=w["item"]).order_by("position", "id").values_list("pk", flat=True)
+    )
+
+
 # (method, path template) -> (roles that may do it, builder(w, role) -> (url, body, format))
 def u(path: str, **ids: Any) -> str:
     return path.format(**ids)
@@ -481,6 +593,100 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         {SA, WA},
         lambda w, r: ("/api/v1/item-imports/", csv_upload(w), "multipart"),
     ),
+    # contract 1.0.0 (B15.2, B15.3, B15.7, B15.8, B15.9)
+    ("GET", "/api/v1/receipts/{number}/shares/"): (
+        {SA, BA, FS},
+        lambda w, r: (f"/api/v1/receipts/{w['receipt']}/shares/", None, "json"),
+    ),
+    ("POST", "/api/v1/receipts/{number}/shares/"): (
+        {SA, BA, FS},
+        lambda w, r: (f"/api/v1/receipts/{w['receipt']}/shares/", {"channel": "link"}, "json"),
+    ),
+    ("POST", "/api/v1/receipts/{number}/shares/{id}/revoke/"): (
+        {SA, BA, FS},
+        lambda w, r: (_revoke_url(w), {}, "json"),
+    ),
+    ("GET", "/api/v1/public/receipts/{token}/"): (EVERYONE, lambda w, r: (_share_url(w), None, "json")),
+    ("GET", "/api/v1/public/receipts/{token}/pdf/"): (
+        EVERYONE,
+        lambda w, r: (_share_url(w, "pdf/"), None, "json"),
+    ),
+    ("GET", "/api/v1/report-history/"): ({SA, BA}, lambda w, r: ("/api/v1/report-history/", None, "json")),
+    ("GET", "/api/v1/report-history/{id}/download/"): (
+        {SA, BA},
+        lambda w, r: (_stored_report_url(w), None, "json"),
+    ),
+    ("GET", "/api/v1/price-requests/"): (
+        {SA, WA, BA},
+        lambda w, r: ("/api/v1/price-requests/", None, "json"),
+    ),
+    ("POST", "/api/v1/price-requests/"): (
+        {BA},
+        lambda w, r: (
+            "/api/v1/price-requests/",
+            {
+                "item_id": w["item"].pk,
+                "proposed_max": "3600.00",
+                "proposed_min": "3400.00",
+                "reason": "Matrix",
+            },
+            "json",
+        ),
+    ),
+    ("POST", "/api/v1/price-requests/{id}/withdraw/"): (
+        {BA},
+        lambda w, r: (f"/api/v1/price-requests/{_pending_request(w)}/withdraw/", {}, "json"),
+    ),
+    ("POST", "/api/v1/price-requests/{id}/approve/"): (
+        {SA, WA},
+        lambda w, r: (f"/api/v1/price-requests/{_pending_request(w)}/approve/", {}, "json"),
+    ),
+    ("POST", "/api/v1/price-requests/{id}/reject/"): (
+        {SA, WA},
+        lambda w, r: (f"/api/v1/price-requests/{_pending_request(w)}/reject/", {"reason": "No"}, "json"),
+    ),
+    ("GET", "/api/v1/items/{id}/price-windows/"): (
+        {SA, WA},
+        lambda w, r: (f"/api/v1/items/{w['item'].pk}/price-windows/", None, "json"),
+    ),
+    ("POST", "/api/v1/items/{id}/price-windows/"): (
+        {SA, WA},
+        lambda w, r: (
+            f"/api/v1/items/{w['item'].pk}/price-windows/",
+            {
+                "min_price": "10.00",
+                "max_price": "20.00",
+                "starts_on": __import__("inventory.pricing", fromlist=["x"]).accra_today().isoformat(),
+                "ends_on": (__import__("inventory.pricing", fromlist=["x"]).accra_today()).isoformat(),
+                "reason": "Matrix",
+            },
+            "json",
+        ),
+    ),
+    ("DELETE", "/api/v1/items/{id}/price-windows/{window_id}/"): (
+        {SA, WA},
+        lambda w, r: (_window_url(w), None, "json"),
+    ),
+    ("GET", "/api/v1/items/{id}/images/"): (
+        EVERYONE,
+        lambda w, r: (f"/api/v1/items/{w['item'].pk}/images/", None, "json"),
+    ),
+    ("POST", "/api/v1/items/{id}/images/"): (
+        {SA, WA},
+        lambda w, r: (f"/api/v1/items/{w['item'].pk}/images/", {"image": png()}, "multipart"),
+    ),
+    ("PUT", "/api/v1/items/{id}/images/order/"): (
+        {SA, WA},
+        lambda w, r: (f"/api/v1/items/{w['item'].pk}/images/order/", {"ids": _two_images(w)}, "json"),
+    ),
+    ("PATCH", "/api/v1/items/{id}/images/{image_id}/"): (
+        {SA, WA},
+        lambda w, r: (
+            f"/api/v1/items/{w['item'].pk}/images/{_two_images(w)[1]}/",
+            {"is_hidden": True},
+            "json",
+        ),
+    ),
 }
 # login is exercised by its own test (it needs the user's login id, and cannot be run while logged in)
 LOGIN = ("POST", "/api/v1/auth/login/")
@@ -605,7 +811,13 @@ def test_operation_per_role(op: tuple[str, str], role: str, w: dict[str, Any]) -
         assert response.status_code == 403, (op, role, response.status_code, response.content)
         assert response.json()["code"] in ("permission_denied", "wrong_branch")
     anonymous = send(APIClient(), op[0], build(w, role), key=True)
-    if op[1] not in ("/health/", "/api/v1/auth/csrf/", "/api/v1/public/items/"):
+    if op[1] not in (
+        "/health/",
+        "/api/v1/auth/csrf/",
+        "/api/v1/public/items/",
+        "/api/v1/public/receipts/{token}/",
+        "/api/v1/public/receipts/{token}/pdf/",
+    ):
         assert anonymous.status_code in (401, 403), (op, anonymous.status_code)  # CSRF refusal is also a 403
 
 
@@ -661,7 +873,7 @@ def test_every_write_needs_a_valid_idempotency_key(op: tuple[str, str], spec: An
 def test_cors_preflight_for_every_write_path(op: tuple[str, str], spec: Any, settings: Any) -> None:
     origin = "http://localhost:5173"
     settings.CORS_ALLOWED_ORIGINS = [origin]
-    path = re.sub(r"\{id\}", "1", op[1])
+    path = re.sub(r"\{\w+\}", "1", op[1])
     response = APIClient().options(
         path,
         HTTP_ORIGIN=origin,

@@ -52,6 +52,12 @@ Local compose, CI and the rehearsal use `postgres:18` (production is 18.7). The 
 4. Restore: `docker compose exec -T db pg_restore -U eqp4l -d eqp4l --no-owner --clean --if-exists < backups/pg16-local.dump`, then `docker compose up -d`.
 5. Verify (`/health/`, log in, row counts). Only after that may the owner delete the old volume (`docker volume rm <project>_pgdata`). Nothing here requires `docker compose down -v`; never run it before the dump is verified. If you do not need the old data, `docker compose up` simply starts an empty seeded PG18 database.
 
+## Day 15 backend pieces (built; hosting steps still open)
+
+- Scheduled reports: `python manage.py run_scheduled_reports` (optional `--now <ISO time>`). It makes yesterday's daily report, last week's (Monday to Sunday) and last month's, for every active branch and for all branches, as PDF, CSV and XLSX, stored once in `reports_generatedreport` (append-only, SHA-256 checked on download). It catches up missed runs (7 days, 4 weeks, 3 months), refuses to overlap (PostgreSQL advisory lock) and a rerun creates nothing twice. A failure writes `reports_reportrunlog`, raises an in-app alert to the Super Admins and exits non-zero. The Railway cron service that calls it (once a day at 00:30 Africa/Accra) is the O3.11 hosting step and needs the owner's go-ahead.
+- Customer data: `customer_retention [--days N] [--dry-run]` (monthly), `customer_export CUS-000012`, `customer_erase CUS-000012 --reason "..."`; policy in `docs/DATA_PROTECTION.md`. `CUSTOMER_RETENTION_DAYS` defaults to 2555 (placeholder).
+- Receipt e-mail: set `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS`, `DEFAULT_FROM_EMAIL`. Without `EMAIL_HOST` the e-mail channel answers `not_configured` and the secure link still works. `RECEIPT_LINK_BASE` is the public page of the frontend (links become `<base>/r/<token>`). `THROTTLE_PUBLIC_MISS` (default `10/min`) limits failed link lookups per address.
+
 ## Scheduler (planned, O3.11)
 
 Scheduled reports (daily, weekly, monthly) run from a Railway cron service that calls a Django management command; there is no broker (D15). The time zone Africa/Accra is set explicitly. Runs are logged, protected by an overlap lock, idempotent (a rerun creates no duplicate report) and catch up a missed run. Check the run log and the heartbeat alert when reports are missing.

@@ -11,6 +11,7 @@ from typing import Any
 from django.db import transaction
 from django.utils import timezone
 
+from accounts.models import User
 from inventory.models import Attribute
 from inventory.services import money
 from sales.models import Receipt, ReceiptCounter, ReceiptKind, Sale, SaleLine
@@ -53,6 +54,7 @@ def build_snapshot(
         "sale_reference": sale.reference,
         "sold_at": sale.sold_at.isoformat(),  # UTC; shown in Africa/Accra by the client
         "staff": sale.staff.login_id,
+        "staff_name": sale.staff.full_name,
         "customer": (
             {"name": customer.name, "phone": customer.phone, "email": customer.email} if customer else None
         ),
@@ -74,6 +76,18 @@ def build_snapshot(
     if original:
         snapshot["original_receipt"] = original
     return snapshot
+
+
+def with_staff_name(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """A copy of the snapshot with `staff_name` filled in. Receipts frozen before the name existed have only
+    the login ID: the name is looked up from it, for display only (the stored snapshot is never rewritten)."""
+    out = dict(snapshot)
+    if str(out.get("staff_name") or "").strip():
+        return out
+    login = str(out.get("staff") or "")
+    name = User.objects.filter(login_id=login).values_list("full_name", flat=True).first() if login else ""
+    out["staff_name"] = name or ""
+    return out
 
 
 def issue_receipt(sale: Sale, kind: str = ReceiptKind.RECEIPT, original: str | None = None) -> Receipt:

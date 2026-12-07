@@ -1,6 +1,6 @@
 # API contract
 
-`openapi.yaml` is the published contract (OpenAPI 3.0.3, version 0.11.0), written first for the frontend (`tasks.md` B1.3, workspace root).
+`openapi.yaml` is the published contract (OpenAPI 3.0.3, version 1.0.0), written first for the frontend (`tasks.md` B1.3, workspace root).
 
 - This file is the published contract. From B2 onward the drf-spectacular generated schema must match it; the diff is checked in B5.6.
 - Changes after publication need owner approval (SKILLS "API Development Standards"). Breaking changes only at a sprint boundary.
@@ -121,6 +121,14 @@ Planning view, not part of the published contract. **BUILT** = the operation exi
 `/auth/csrf/`, `/auth/login/`, `/auth/logout/`, `/auth/me/`, `/auth/password/`, `/working-branch/`, the `/users/` family, the `/branches/` family, `/dashboard/`, `/health/` (BUILT). `/auth/me/` carries the menu and permissions per role; `central_warehouse` is the extra read-only role flagged in D10.
 
 ## Changelog
+
+### 1.0.0 (B15.10, Sprint 3 Day 15; additive; the Sprint 3 publication)
+
+New operations: `GET/POST /receipts/{number}/shares/`, `POST /receipts/{number}/shares/{id}/revoke/` (B15.2, `receipts.download`); `GET /public/receipts/{token}/` and `.../pdf/` (public, throttled, no phone or e-mail, noindex and no-store headers); `GET /report-history/`, `GET /report-history/{id}/download/` (B15.3, `reports.sales`); `GET/POST /price-requests/`, `POST /price-requests/{id}/withdraw|approve|reject/` (B15.7, `price_requests.*`); `GET/POST /items/{id}/price-windows/`, `DELETE /items/{id}/price-windows/{window_id}/` (B15.8); `GET/POST /items/{id}/images/`, `PUT /items/{id}/images/order/`, `PATCH /items/{id}/images/{image_id}/` (B15.9). New schemas: ReceiptShare, ReceiptShareCreate, ReceiptShareCreated, PublicReceipt, GeneratedReport, PriceRequest*, PriceWindow*, ItemImage.
+
+Changed (additive): `Sale.staff_name` (required) and `staff_name` in the receipt snapshot (receipts frozen before 2026-12-05 have none; the PDF looks the name up from the login ID); `PublicItem.image_urls`; the receipt PDF is redesigned (A4, logo, Served by name and login, page numbers).
+
+Not changed on purpose: the read-only `selling_price` alias on items stays until the frontend has moved off it (a breaking removal is a separate, owner-scheduled step). Version 1.0.0 is the publication; the frontend syncs its own copy (F15.1 and the sync-contract step) and regenerates its typed client.
 
 ### 0.11.0 (Sprint 3 Day 14; additive: three new operations, no existing operation changed)
 - `GET /receipts/{number}/pdf/` (`receiptsPdf`, B14.13): the receipt or credit note as a PDF drawn from the frozen snapshot, `application/pdf` attachment, `Cache-Control: no-store`. `x-permission` action `receipts.download`: SA any branch, BA and FS own branch (another branch 404), WA and central 403. One `receipt_downloaded` audit event per download, no customer details in it.

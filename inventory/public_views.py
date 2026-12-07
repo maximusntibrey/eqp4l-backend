@@ -12,7 +12,7 @@ Query: `q`, `category_id`, `attr[key]` (searchable attributes), `branch_id`, `in
 from typing import Any
 
 from django.core.files.storage import default_storage
-from django.db.models import Exists, F, OuterRef
+from django.db.models import Exists, F, OuterRef, Prefetch
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, extend_schema_field
 from rest_framework import generics, serializers
@@ -24,7 +24,7 @@ from accounts.serializers import ErrorSerializer
 from branches.models import Location, LocationKind
 from config.throttling import PublicRateThrottle
 from inventory.item_search import apply_attribute_filters, text_search
-from inventory.models import Attribute, Item, ItemStatus, StockBalance
+from inventory.models import Attribute, Item, ItemImage, ItemStatus, StockBalance
 from inventory.pricing import effective_ranges
 from inventory.services import money
 
@@ -43,6 +43,7 @@ class PublicItemSerializer(serializers.Serializer[object]):
     category = PublicCategorySerializer()
     attributes = serializers.SerializerMethodField()
     image_url = serializers.SerializerMethodField()
+    image_urls = serializers.SerializerMethodField()
     max_price = serializers.SerializerMethodField()
     in_stock = serializers.BooleanField()
 
@@ -55,6 +56,11 @@ class PublicItemSerializer(serializers.Serializer[object]):
     @extend_schema_field(OpenApiTypes.STR)
     def get_image_url(self, obj: Item) -> str | None:
         return default_storage.url(obj.image) if obj.image else None
+
+    @extend_schema_field(serializers.ListField(child=serializers.CharField()))
+    def get_image_urls(self, obj: Item) -> list[str]:
+        """The visible pictures in order (B15.9); `image_url` stays the first one."""
+        return [default_storage.url(row.path) for row in obj.images.all()]
 
     @extend_schema_field(OpenApiTypes.STR)
     def get_max_price(self, obj: Item) -> str | None:
@@ -107,6 +113,7 @@ class PublicItemListView(generics.GenericAPIView[Item]):
         qs: Any = (
             Item.objects.filter(status=ItemStatus.ACTIVE, price__isnull=False, show_on_website=True)
             .select_related("category")
+            .prefetch_related(Prefetch("images", queryset=ItemImage.objects.filter(is_hidden=False)))
             .annotate(in_stock=Exists(held))
             .order_by("name", "id")
         )

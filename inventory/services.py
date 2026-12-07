@@ -23,7 +23,7 @@ from audit.services import record_event
 from config.errors import ApiError
 from inventory.category_services import derive_item_name, missing_required, validate_attribute_values
 from inventory.item_search import apply_attribute_filters, text_search
-from inventory.models import Category, Item, ItemPrice, ItemStatus
+from inventory.models import Category, Item, ItemImage, ItemPrice, ItemStatus
 from inventory.pricing import audit_base_range_change, resolve_base_range, save_base_range
 from roles.permissions import require_action
 from roles.services import active_role
@@ -269,9 +269,8 @@ def _require_complete(item: Item) -> None:
         raise ValidationError(errors)
 
 
-def store_image(request: HttpRequest, actor: User, item_id: int, upload: Any) -> Item:
-    """One image per item: JPEG, PNG or WebP by content, at most 5 MB. The client file name is never used."""
-    require_action(actor, "items.manage")
+def check_image_upload(upload: Any) -> str:
+    """The file extension for a valid upload: JPEG, PNG or WebP by content, at most 5 MB."""
     if upload.size > MAX_IMAGE_BYTES:
         raise ApiError(413, "file_too_large", "The image is larger than 5 MB.", "image")
     try:
@@ -283,6 +282,22 @@ def store_image(request: HttpRequest, actor: User, item_id: int, upload: Any) ->
     if extension is None:
         raise ApiError(400, "validation_error", "Upload a JPEG, PNG or WebP image.", "image")
     upload.seek(0)
+    return extension
+
+
+def sync_cover(item: Item) -> None:
+    """`Item.image` names the first visible picture ("" when none): the one place that rule lives (B15.9)."""
+    first = item.images.filter(is_hidden=False).order_by("position", "id").first()
+    item.image = first.path if first else ""
+
+
+def store_image(request: HttpRequest, actor: User, item_id: int, upload: Any) -> Item:
+    """The legacy single-image upload, kept for the existing client (B15.9 replaces it with /images/): the new
+    picture becomes the cover and the earlier pictures are hidden (never deleted, BE 3.6). The client
+    file name
+    is never used."""
+    require_action(actor, "items.manage")
+    extension = check_image_upload(upload)
     with transaction.atomic():
         item = _locked(item_id)
         if item.status == ItemStatus.DISCONTINUED:
@@ -293,6 +308,11 @@ def store_image(request: HttpRequest, actor: User, item_id: int, upload: Any) ->
             f"items/{item.pk}-{uuid.uuid4().hex}.{extension}", ContentFile(upload.read())
         )
         try:
+            first = item.images.order_by("position", "id").first()
+            item.images.filter(is_hidden=False).update(is_hidden=True)
+            ItemImage.objects.create(
+                item=item, path=name, position=(first.position - 1) if first else 0, created_by=actor
+            )
             item.image = name
             item.updated_by = actor
             item.save(update_fields=["image", "updated_by", "updated_at"])
@@ -301,3 +321,112 @@ def store_image(request: HttpRequest, actor: User, item_id: int, upload: Any) ->
             default_storage.delete(name)  # the transaction rolls back, so the new file must not outlive it
             raise
     return item
+
+
+# ---- several pictures per item (B15.9, CR1) -----------------------------------------------------------
+
+MAX_IMAGES = 8
+
+
+def add_image(request: HttpRequest, actor: User, item_id: int, upload: Any) -> ItemImage:
+    """Add a picture at the end of the item's pictures (at most 8, 5 MB each)."""
+    require_action(actor, "items.manage")
+    extension = check_image_upload(upload)
+    with transaction.atomic():
+        item = _locked(item_id)
+        if item.status == ItemStatus.DISCONTINUED:
+            raise ApiError(409, "conflict", "A discontinued item cannot be edited.")
+        pictures = list(item.images.order_by("position", "id"))
+        if len(pictures) >= MAX_IMAGES:
+            raise ApiError(409, "conflict", f"An item has at most {MAX_IMAGES} pictures.", "image")
+        name = default_storage.save(
+            f"items/{item.pk}-{uuid.uuid4().hex}.{extension}", ContentFile(upload.read())
+        )
+        try:
+            row = ItemImage.objects.create(
+                item=item,
+                path=name,
+                position=(pictures[-1].position + 1) if pictures else 0,
+                created_by=actor,
+            )
+            before = item.image
+            sync_cover(item)
+            item.updated_by = actor
+            item.save(update_fields=["image", "updated_by", "updated_at"])
+            _audit(
+                request,
+                actor,
+                "item_image_added",
+                item,
+                before={"cover": before},
+                after={"image_id": row.pk, "cover": item.image, "count": len(pictures) + 1},
+            )
+        except BaseException:
+            default_storage.delete(name)
+            raise
+    return row
+
+
+def reorder_images(request: HttpRequest, actor: User, item_id: int, ids: list[int]) -> list[ItemImage]:
+    """Put the item's pictures in the given order: the list must name every picture of the item exactly
+    once."""
+    require_action(actor, "items.manage")
+    with transaction.atomic():
+        item = _locked(item_id)
+        current = list(item.images.order_by("position", "id"))
+        if sorted(ids) != sorted(r.pk for r in current) or len(set(ids)) != len(ids):
+            raise ApiError(400, "validation_error", "List every picture of this item exactly once.", "ids")
+        by_id = {r.pk: r for r in current}
+        before = [r.pk for r in current]
+        for position, image_id in enumerate(ids):
+            row = by_id[image_id]
+            if row.position != position:
+                row.position = position
+                row.save(update_fields=["position"])
+        cover_before = item.image
+        sync_cover(item)
+        if before != ids:
+            item.updated_by = actor
+            item.save(update_fields=["image", "updated_by", "updated_at"])
+            _audit(
+                request,
+                actor,
+                "item_images_reordered",
+                item,
+                before={"order": before, "cover": cover_before},
+                after={"order": ids, "cover": item.image},
+            )
+    return list(item.images.order_by("position", "id"))
+
+
+def set_image_hidden(
+    request: HttpRequest, actor: User, item_id: int, image_id: int, hidden: bool
+) -> ItemImage:
+    """Hide a picture (kept, not shown) or show it again. An Active item keeps at least one visible
+    picture."""
+    require_action(actor, "items.manage")
+    with transaction.atomic():
+        item = _locked(item_id)
+        row = item.images.select_for_update().filter(pk=image_id).first()
+        if row is None:
+            raise ApiError(404, "not_found", "No such picture.")
+        if row.is_hidden == hidden:
+            return row
+        last_visible = not item.images.filter(is_hidden=False).exclude(pk=row.pk).exists()
+        if hidden and item.status == ItemStatus.ACTIVE and last_visible:
+            raise ApiError(409, "conflict", "An active item needs at least one visible picture.", "is_hidden")
+        row.is_hidden = hidden
+        row.save(update_fields=["is_hidden"])
+        before = item.image
+        sync_cover(item)
+        item.updated_by = actor
+        item.save(update_fields=["image", "updated_by", "updated_at"])
+        _audit(
+            request,
+            actor,
+            "item_image_hidden" if hidden else "item_image_shown",
+            item,
+            before={"image_id": row.pk, "is_hidden": not hidden, "cover": before},
+            after={"image_id": row.pk, "is_hidden": hidden, "cover": item.image},
+        )
+    return row
