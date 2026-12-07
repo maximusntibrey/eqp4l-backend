@@ -1,13 +1,14 @@
 openapi: 3.0.3
 info:
   title: Payless4Laptops Inventory API
-  version: 0.11.0
+  version: 1.0.0
   description: |
     Contract-first API for Sprint 1 (B1.3). Published before the code; from B2 onward the
     drf-spectacular generated schema must match this file. Changes need owner approval.
     v0.1.2 (owner-approved 2026-11-24): see the changelog in docs/api/README.md.
     v0.9.0 (owner-approved 2026-11-30): generic categories and attributes (CR1), see the changelog.
     v0.10.0 (B14.22, Sprint 3 amendment): customers (CR5c), actual sale price and needs_minimum (CR8), see the changelog.
+    v1.0.0 (B15.10, Sprint 3 Day 15): receipt sharing and public receipt (B15.2), stored report history (B15.3), price change requests (B15.7), dated promotions (B15.8), several pictures (B15.9), `staff_name` on the sale and the receipt snapshot, `image_urls` in the public catalogue; see the changelog.
     v0.11.0 (Sprint 3 Day 14, additive): receipt PDF (B14.13), sales and stock reports with PDF, CSV and XLSX (B14.15, B14.16), see the changelog.
 
     Conventions
@@ -63,6 +64,7 @@ tags:
   - name: warehouse
   - name: public
   - name: reports
+  - name: price-requests
 paths:
   /health/:
     get:
@@ -1557,6 +1559,441 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/receipts/{number}/shares/:
+    parameters:
+    - $ref: '#/components/parameters/ReceiptNumber'
+    get:
+      tags: [sales]
+      operationId: receiptSharesList
+      summary: Shares (links and e-mails) of a receipt
+      description: B15.2 (CR5b). Newest first. Never returns the token (only its hash is stored). A receipt of another branch is 404.
+      x-permission: SA any branch, BA own branch, FS own branch (action receipts.download); WA and central 403
+      responses:
+        '200':
+          description: The shares of the receipt.
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/ReceiptShare'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    post:
+      tags: [sales]
+      operationId: receiptSharesCreate
+      summary: Share a receipt by secure link or e-mail
+      description: |
+        B15.2 (CR5b). Makes a random 128-bit token (stored only as a SHA-256 hash), valid for `expires_in_hours`
+        (default 72, at most 720) and returns it ONCE, with the `link`, in this answer (a retry with the same
+        Idempotency-Key shows the same value). `channel: email` also e-mails the link to `email` (default the
+        customer's e-mail on the receipt); the answer's `email_status` is `sent`, `failed` (the sharer is notified; the
+        link still works) or `not_configured` (no e-mail provider yet). No e-mail address is stored or audited. Every
+        share writes a `receipt_shared` audit event.
+      x-permission: SA any branch, BA own branch, FS own branch (action receipts.download); WA and central 403
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReceiptShareCreate'}
+      responses:
+        '201':
+          description: The share, with the secret link.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReceiptShareCreated'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/receipts/{number}/shares/{id}/revoke/:
+    post:
+      tags: [sales]
+      operationId: receiptSharesRevoke
+      summary: Revoke a share link
+      description: B15.2. The link stops working at once. Revoking twice is harmless. Audited as `receipt_share_revoked`.
+      x-permission: SA any branch, BA own branch, FS own branch (action receipts.download); WA and central 403
+      parameters:
+      - $ref: '#/components/parameters/ReceiptNumber'
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The share, now revoked.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReceiptShare'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/public/receipts/{token}/:
+    get:
+      tags: [public]
+      operationId: publicReceiptRead
+      summary: A shared receipt (no login)
+      description: |
+        B15.2, O3.15. Opens a receipt by its secret token. An unknown, malformed, expired or revoked token gets the
+        same 404. Throttled per client address; a second, stricter limit counts only the misses (429 with
+        `Retry-After`). Responses carry `Cache-Control: no-store`, `X-Robots-Tag: noindex`, `Referrer-Policy:
+        no-referrer` and a CSP of `default-src 'none'`. Shows the receipt snapshot with the customer's name only (no
+        phone or e-mail); never the minimum, the cost or a discount.
+      x-permission: public
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/ShareToken'
+      responses:
+        '200':
+          description: The receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublicReceipt'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /api/v1/public/receipts/{token}/pdf/:
+    get:
+      tags: [public]
+      operationId: publicReceiptPdf
+      summary: A shared receipt as a PDF (no login)
+      description: B15.2, O3.15. Same token, throttling and headers as the JSON view; the customer's phone and e-mail are left out.
+      x-permission: public
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/ShareToken'
+      responses:
+        '200':
+          description: The receipt PDF.
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /api/v1/report-history/:
+    get:
+      tags: [reports]
+      operationId: reportHistoryList
+      summary: Stored scheduled sales reports (daily, weekly, monthly)
+      description: |
+        B15.3 (CR5c). The immutable files the scheduler made after each day, week (Monday to Sunday) and month in
+        Africa/Accra, as PDF, CSV and XLSX, for each branch and for all branches. SA sees all; BA only the own
+        branch's files; WA, FS and central are 403. Newest period first. Files are never changed or removed by the
+        application.
+      x-permission: SA all, BA own branch (action reports.sales); WA, FS, central 403
+      parameters:
+      - {name: period, in: query, schema: {type: string, enum: [daily, weekly, monthly]}}
+      - {name: file_format, in: query, schema: {type: string, enum: [pdf, csv, xlsx]}}
+      - {name: branch, in: query, schema: {type: integer, minimum: 1}, description: 'SA only; a BA naming another branch gets 403.'}
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Page of stored reports.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PaginatedGeneratedReportList'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/report-history/{id}/download/:
+    get:
+      tags: [reports]
+      operationId: reportHistoryDownload
+      summary: Download a stored report
+      description: B15.3. The exact stored bytes after the SHA-256 is verified (a mismatch is 500 `integrity_error` and alerts the Super Admins). Every download is audited as `report_downloaded`. A file out of scope is 404.
+      x-permission: SA all, BA own branch (action reports.sales); WA, FS, central 403
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The file.
+          content:
+            application/pdf: {schema: {type: string, format: binary}}
+            text/csv: {schema: {type: string, format: binary}}
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: {schema: {type: string, format: binary}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500':
+          description: The stored file failed its integrity check.
+          content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+  /api/v1/price-requests/:
+    get:
+      tags: [price-requests]
+      operationId: priceRequestsList
+      summary: Branch price change requests
+      description: B15.7 (CR6b). SA and WA see all; a Branch Admin sees the own branch's requests only; FS and central 403. Newest first.
+      x-permission: SA, WA all; BA own branch (action price_requests.view); FS, central 403
+      parameters:
+      - {name: status, in: query, schema: {$ref: '#/components/schemas/PriceRequestStatus'}}
+      - {name: branch_id, in: query, schema: {type: integer, minimum: 1}}
+      - {name: item_id, in: query, schema: {type: integer, minimum: 1}}
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Page of requests.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PaginatedPriceRequestList'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    post:
+      tags: [price-requests]
+      operationId: priceRequestsCreate
+      summary: Ask for a new price range at the own branch
+      description: B15.7. Branch Admin only, own branch only. One pending request per item and branch (a second is 409). `proposed_min` is optional (the branch's current minimum is kept). A reason is required. The Super Admin and Warehouse Admin are notified.
+      x-permission: BA own branch (action price_requests.submit); SA, WA, FS, central 403
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PriceRequestCreate'}
+      responses:
+        '201':
+          description: The pending request.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PriceRequest'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/price-requests/{id}/withdraw/:
+    post:
+      tags: [price-requests]
+      operationId: priceRequestsWithdraw
+      summary: Withdraw a pending request
+      description: B15.7. The requester's branch only (another branch's request is 404). Only a pending request can be withdrawn (409 otherwise).
+      x-permission: BA own branch (action price_requests.submit); SA, WA, FS, central 403
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200': {description: The withdrawn request., content: {application/json: {schema: {$ref: '#/components/schemas/PriceRequest'}}}}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/price-requests/{id}/approve/:
+    post:
+      tags: [price-requests]
+      operationId: priceRequestsApprove
+      summary: Approve a price request
+      description: B15.7. Creates or updates the branch's price override from this moment (with the override's audit and notice), tells the requester. 409 when the request is no longer pending or the branch's minimum is now above the requested maximum.
+      x-permission: SA, WA (action price_requests.decide); BA, FS, central 403
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200': {description: The approved request., content: {application/json: {schema: {$ref: '#/components/schemas/PriceRequest'}}}}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/price-requests/{id}/reject/:
+    post:
+      tags: [price-requests]
+      operationId: priceRequestsReject
+      summary: Reject a price request
+      description: B15.7. A reason is required (400 on `reason`); the requester is notified.
+      x-permission: SA, WA (action price_requests.decide); BA, FS, central 403
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PriceRequestReject'}
+      responses:
+        '200': {description: The rejected request., content: {application/json: {schema: {$ref: '#/components/schemas/PriceRequest'}}}}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/items/{id}/price-windows/:
+    parameters:
+    - $ref: '#/components/parameters/Id'
+    get:
+      tags: [items]
+      operationId: itemPriceWindowsList
+      summary: Dated promotions of an item
+      description: B15.8 (CR6). Newest start first. `status` is scheduled, running, ended or cancelled.
+      x-permission: SA, WA (action prices.view_all_ranges); BA, FS, central 403
+      responses:
+        '200':
+          description: The promotions.
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/PriceWindow'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    post:
+      tags: [items]
+      operationId: itemPriceWindowsCreate
+      summary: Add a dated promotion
+      description: B15.8. A range (0 < min <= max, 2 dp) for one branch (`branch_id`) or every branch (null) on each Africa/Accra day from `starts_on` to `ends_on` inclusive. While it runs it beats the branch override and the base range (a branch promotion beats an all-branches one); before and after, those apply again. Starts today or later, at most 366 days, no overlap with another promotion of the same item and scope (409), reason required. Audited; the branch's admins are told the maximum.
+      x-permission: SA, WA (action prices.manage); BA, FS, central 403
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PriceWindowWrite'}
+      responses:
+        '201':
+          description: The promotion.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PriceWindow'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/items/{id}/price-windows/{window_id}/:
+    delete:
+      tags: [items]
+      operationId: itemPriceWindowsCancel
+      summary: Cancel a promotion
+      description: B15.8. It stops applying from now. A promotion that has ended is 409; cancelling twice is harmless.
+      x-permission: SA, WA (action prices.manage); BA, FS, central 403
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      - {name: window_id, in: path, required: true, schema: {type: integer}}
+      - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The cancelled promotion.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PriceWindow'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/items/{id}/images/:
+    parameters:
+    - $ref: '#/components/parameters/Id'
+    get:
+      tags: [items]
+      operationId: itemImagesList
+      summary: Pictures of an item
+      description: B15.9 (CR1). In order, first = cover. Managers (SA, WA) also see hidden pictures; other roles see the visible ones only.
+      x-permission: Any logged-in role (action items.view); hidden pictures only for SA, WA
+      responses:
+        '200':
+          description: The pictures.
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/ItemImage'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    post:
+      tags: [items]
+      operationId: itemImagesAdd
+      summary: Add a picture
+      description: B15.9. JPEG, PNG or WebP by content, at most 5 MB, at most 8 pictures per item (409 beyond). Added at the end; `Item.image` always names the first visible one. A discontinued item is 409.
+      x-permission: SA, WA (action items.manage); BA, FS, central 403
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image]
+              properties:
+                image: {type: string, format: binary}
+      responses:
+        '201':
+          description: The new picture.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ItemImage'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413':
+          description: The image is larger than 5 MB.
+          content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}
+  /api/v1/items/{id}/images/order/:
+    put:
+      tags: [items]
+      operationId: itemImagesReorder
+      summary: Reorder the pictures
+      description: B15.9. `ids` must list every picture of the item exactly once (400 on `ids` otherwise). The first becomes the cover.
+      x-permission: SA, WA (action items.manage); BA, FS, central 403
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: {type: array, maxItems: 8, items: {type: integer, minimum: 1}}
+      responses:
+        '200':
+          description: The pictures in the new order.
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/ItemImage'}}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/items/{id}/images/{image_id}/:
+    patch:
+      tags: [items]
+      operationId: itemImagesHide
+      summary: Hide or show a picture
+      description: B15.9. A hidden picture is kept but not shown. An Active item keeps at least one visible picture (409).
+      x-permission: SA, WA (action items.manage); BA, FS, central 403
+      parameters:
+      - $ref: '#/components/parameters/Id'
+      - {name: image_id, in: path, required: true, schema: {type: integer}}
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [is_hidden]
+              properties:
+                is_hidden: {type: boolean}
+      responses:
+        '200':
+          description: The picture.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ItemImage'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
   /api/v1/reports/sales/:
     get:
       tags:
@@ -2407,6 +2844,18 @@ components:
       in: path
       required: true
       schema: {type: integer}
+    ReceiptNumber:
+      name: number
+      in: path
+      required: true
+      description: Receipt or credit note number, for example RCP-000001 or CRN-000001.
+      schema: {type: string}
+    ShareToken:
+      name: token
+      in: path
+      required: true
+      description: The secret 128-bit token of a share link (22 URL-safe characters).
+      schema: {type: string}
     Page:
       name: page
       in: query
@@ -3307,7 +3756,7 @@ components:
     Sale:
       type: object
       description: Never carries cost (the cost snapshot is kept server-side).
-      required: [id, reference, location, staff, status, payment_method, customer, total, sold_at, lines, cancellation, receipt_number, credit_note_number]
+      required: [id, reference, location, staff, staff_name, status, payment_method, customer, total, sold_at, lines, cancellation, receipt_number, credit_note_number]
       properties:
         id: {type: integer}
         receipt_number: {type: string, nullable: true, example: RCP-000001, description: 'B14.11: the number of the frozen receipt; null for sales recorded before CR5.'}
@@ -3315,6 +3764,7 @@ components:
         reference: {type: string, pattern: '^SAL-\d{6,}$', example: SAL-000001}
         location: {$ref: '#/components/schemas/Branch'}
         staff: {$ref: '#/components/schemas/LoginId'}
+        staff_name: {type: string, description: 'The seller full name, shown on the receipt next to the login ID.'}
         status: {$ref: '#/components/schemas/SaleStatus'}
         payment_method: {type: string}
         customer:
@@ -3698,6 +4148,10 @@ components:
         image_url:
           type: string
           nullable: true
+        image_urls:
+          type: array
+          items: {type: string}
+          description: The visible pictures in order (B15.9); image_url is the first.
         in_stock:
           type: boolean
         max_price:
@@ -3711,6 +4165,7 @@ components:
       - category
       - id
       - image_url
+      - image_urls
       - in_stock
       - max_price
       - name
@@ -3750,7 +4205,7 @@ components:
           type: string
         snapshot:
           type: object
-          description: 'Frozen at issue: kind, shop, branch, sale_reference, sold_at (UTC), staff, customer, payment_method,
+          description: 'Frozen at issue: kind, shop, branch, sale_reference, sold_at (UTC), staff (login ID), staff_name (absent on receipts frozen before 2026-12-05), customer, payment_method,
             lines (sku, item_name, category, attributes, quantity, unit_price, line_total), total, and original_receipt
             on a credit note. Never the minimum, cost or a discount.'
           additionalProperties: true
@@ -3760,6 +4215,155 @@ components:
       - issued_at
       - snapshot
       type: object
+    ReceiptShareCreate:
+      type: object
+      required: [channel]
+      properties:
+        channel: {type: string, enum: [link, email]}
+        email: {type: string, maxLength: 254, description: 'For channel email: the address to send to; default the customer e-mail on the receipt. Never stored.'}
+        expires_in_hours: {type: integer, minimum: 1, maximum: 720, description: 'Default 72.'}
+    ReceiptShare:
+      type: object
+      required: [id, channel, email_status, created_at, expires_at, revoked_at, status, view_count, last_viewed_at]
+      properties:
+        id: {type: integer}
+        channel: {type: string, enum: [link, email]}
+        email_status: {type: string, enum: ['', sent, failed, not_configured]}
+        created_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        revoked_at: {type: string, format: date-time, nullable: true}
+        status: {type: string, enum: [active, expired, revoked]}
+        view_count: {type: integer}
+        last_viewed_at: {type: string, format: date-time, nullable: true}
+    ReceiptShareCreated:
+      allOf:
+      - $ref: '#/components/schemas/ReceiptShare'
+      - type: object
+        required: [token, link]
+        properties:
+          token: {type: string, description: 'The secret, shown only in this answer (a retry with the same Idempotency-Key shows it again).'}
+          link: {type: string, description: 'The address to hand to the customer (RECEIPT_LINK_BASE/r/token, else the public API path).'}
+    PublicReceipt:
+      type: object
+      required: [number, kind, issued_at, expires_at, snapshot]
+      properties:
+        number: {type: string}
+        kind: {$ref: '#/components/schemas/ReceiptKind'}
+        issued_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        snapshot:
+          type: object
+          additionalProperties: true
+          description: 'The frozen receipt with the customer reduced to {name}. Never the minimum, the cost or a discount.'
+    GeneratedReport:
+      type: object
+      required: [id, kind, period, period_key, date_from, date_to, branch, file_format, size, sha256, generated_at]
+      properties:
+        id: {type: integer}
+        kind: {type: string, example: sales}
+        period: {type: string, enum: [daily, weekly, monthly]}
+        period_key: {type: string, example: 2026-W49, description: 'Day 2026-12-04, ISO week 2026-W49, month 2026-11 (Africa/Accra).'}
+        date_from: {type: string, format: date}
+        date_to: {type: string, format: date}
+        branch:
+          nullable: true
+          description: 'The branch; null for the all-branches file (SA only).'
+          allOf:
+          - type: object
+            required: [id, code, name]
+            properties:
+              id: {type: integer}
+              code: {type: string}
+              name: {type: string}
+        file_format: {type: string, enum: [pdf, csv, xlsx]}
+        size: {type: integer}
+        sha256: {type: string}
+        generated_at: {type: string, format: date-time}
+    PaginatedGeneratedReportList:
+      allOf:
+      - $ref: '#/components/schemas/Page'
+      - type: object
+        properties:
+          results:
+            type: array
+            items: {$ref: '#/components/schemas/GeneratedReport'}
+    PriceRequestStatus:
+      type: string
+      enum: [pending, approved, rejected, withdrawn]
+      description: 'State machine: pending, then approved, rejected (reason) or withdrawn by the requester.'
+    PriceRequestCreate:
+      type: object
+      required: [item_id, proposed_max, reason]
+      properties:
+        item_id: {type: integer, minimum: 1}
+        proposed_max: {$ref: '#/components/schemas/Money'}
+        proposed_min: {allOf: [{$ref: '#/components/schemas/Money'}], nullable: true, description: 'Optional: the branch current minimum is kept when absent.'}
+        reason: {type: string, minLength: 1, maxLength: 200}
+    PriceRequestReject:
+      type: object
+      required: [reason]
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 200}
+    PriceRequest:
+      type: object
+      required: [id, item_id, sku, item_name, branch_id, branch_name, proposed_max, proposed_min, reason, status, requested_by, requested_at, decided_by, decided_at, decision_reason]
+      properties:
+        id: {type: integer}
+        item_id: {type: integer}
+        sku: {type: string}
+        item_name: {type: string}
+        branch_id: {type: integer}
+        branch_name: {type: string}
+        proposed_max: {$ref: '#/components/schemas/Money'}
+        proposed_min: {allOf: [{$ref: '#/components/schemas/Money'}], nullable: true}
+        reason: {type: string}
+        status: {$ref: '#/components/schemas/PriceRequestStatus'}
+        requested_by: {type: string, description: 'Login ID.'}
+        requested_at: {type: string, format: date-time}
+        decided_by: {type: string, nullable: true, description: 'Login ID of the person who approved, rejected or withdrew.'}
+        decided_at: {type: string, format: date-time, nullable: true}
+        decision_reason: {type: string}
+    PaginatedPriceRequestList:
+      allOf:
+      - $ref: '#/components/schemas/Page'
+      - type: object
+        properties:
+          results:
+            type: array
+            items: {$ref: '#/components/schemas/PriceRequest'}
+    PriceWindowWrite:
+      type: object
+      required: [min_price, max_price, starts_on, ends_on, reason]
+      properties:
+        branch_id: {type: integer, minimum: 1, nullable: true, description: 'A branch, or null for every branch.'}
+        min_price: {$ref: '#/components/schemas/Money'}
+        max_price: {$ref: '#/components/schemas/Money'}
+        starts_on: {type: string, format: date, description: 'Africa/Accra day, today or later.'}
+        ends_on: {type: string, format: date, description: 'Inclusive.'}
+        reason: {type: string, minLength: 1, maxLength: 200}
+    PriceWindow:
+      type: object
+      required: [id, branch_id, branch_name, min_price, max_price, starts_on, ends_on, reason, status, created_at]
+      properties:
+        id: {type: integer}
+        branch_id: {type: integer, nullable: true}
+        branch_name: {type: string, nullable: true}
+        min_price: {$ref: '#/components/schemas/Money'}
+        max_price: {$ref: '#/components/schemas/Money'}
+        starts_on: {type: string, format: date}
+        ends_on: {type: string, format: date}
+        reason: {type: string}
+        status: {type: string, enum: [scheduled, running, ended, cancelled]}
+        created_at: {type: string, format: date-time}
+    ItemImage:
+      type: object
+      required: [id, url, position, is_hidden, created_at]
+      properties:
+        id: {type: integer}
+        url: {type: string}
+        position: {type: integer}
+        is_hidden: {type: boolean}
+        created_at: {type: string, format: date-time}
     ReconciliationRow:
       properties:
         branch_id:
