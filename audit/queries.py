@@ -17,7 +17,7 @@ before/after values are never read here.
 
 from django.db.models import Q, QuerySet
 
-from accounts.models import User
+from accounts.models import RetiredLoginId, User
 from audit.models import AuditEvent
 from config.errors import ApiError
 from roles import constants as c
@@ -60,11 +60,18 @@ def sa_touching(location_id: int) -> Q:
     administration of another Super Admin never matches; nor does anything in `SA_INTERNAL_ACTIONS`.
     """
     at_place = Q(location_id=location_id)
-    on_its_user = Q(
-        target_type="user",
-        target_ref__in=User.objects.filter(permanent_location_id=location_id).values("login_id"),
+    here = User.objects.filter(permanent_location_id=location_id)
+    on_its_user = Q(target_type="user") & (
+        Q(target_ref__in=here.values("login_id"))
+        # events written before a CR13 rename carry the retired ID
+        | Q(target_ref__in=RetiredLoginId.objects.filter(user__in=here).values("login_id"))
     )
     return with_role(c.SUPER_ADMIN) & (at_place | on_its_user) & ~Q(action__in=SA_INTERNAL_ACTIONS)
+
+
+def retired_ids_matching(term: str) -> QuerySet[RetiredLoginId, str]:
+    """Retired IDs of people whose current ID contains `term` (a search by the new ID finds old rows)."""
+    return RetiredLoginId.objects.filter(user__login_id__icontains=term).values_list("login_id", flat=True)
 
 
 def with_role(role: str) -> Q:

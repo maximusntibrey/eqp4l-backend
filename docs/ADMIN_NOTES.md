@@ -14,7 +14,7 @@ Verify `http://localhost:8000/health/` returns `{"status":"ok","database":"ok"}`
 
 ## Local users
 
-The development seed creates `SA-0001`, `USR-0001`, `USR-0002` and `USR-0003`. Local passwords come from `.env.example` and are not production credentials. Never copy those passwords into production.
+The development seed creates `SA-0001`, `WA-0001`, `BA-0001` and `USR-0001`. Local passwords come from `.env.example` and are not production credentials. Never copy those passwords into production.
 
 ## Daily administration
 

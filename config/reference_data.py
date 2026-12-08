@@ -18,7 +18,7 @@ def ensure_reference_data(using: str = "default", **kwargs: Any) -> None:
         return
     for code, name in ROLE_NAMES.items():
         Role.objects.using(using).get_or_create(code=code, defaults={"name": name})
-    for prefix in ("SA", "USR"):
+    for prefix in ("SA", "WA", "BA", "USR"):
         LoginIdSequence.objects.using(using).get_or_create(prefix=prefix)
     for code, name in (("cash", "Cash"), ("mobile_money", "Mobile money"), ("card", "Card")):
         PaymentMethod.objects.using(using).get_or_create(code=code, defaults={"name": name})

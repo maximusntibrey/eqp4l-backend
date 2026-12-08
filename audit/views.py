@@ -19,7 +19,7 @@ from rest_framework.views import APIView
 from accounts.models import User
 from accounts.serializers import ErrorSerializer
 from audit.models import AuditEvent
-from audit.queries import scoped_events, with_role
+from audit.queries import retired_ids_matching, scoped_events, with_role
 from roles.constants import ROLE_PRIORITY
 from roles.permissions import action_permissions
 
@@ -109,6 +109,8 @@ def filtered_events(request: Request) -> QuerySet[AuditEvent]:
             | Q(target_type__icontains=term)
             | Q(target_ref__icontains=term)
             | Q(actor_login_id__icontains=term)
+            # events written before a CR13 rename carry the retired ID: match them by the person's new ID
+            | Q(actor_login_id__in=retired_ids_matching(term))
         )
     if "date_from" in params:
         qs = qs.filter(occurred_at__gte=_day_start(params["date_from"]))

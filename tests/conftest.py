@@ -24,6 +24,7 @@ APPEND_ONLY_TABLES = [
     "warehouse_adjustmentdecision",
     "sales_receipt",
     "reports_generatedreport",
+    "accounts_retiredloginid",
     "accounts_loginidsequence",  # not append-only, but TRUNCATE-guarded too
 ]
 

@@ -45,7 +45,7 @@ def test_seed_creates_expected_rows(seed_env: Any) -> None:
     assert Category.objects.count() == 3 and Attribute.objects.filter(required=True).exists()
     assert all(item.category.is_active for item in Item.objects.select_related("category"))
     users = {u.login_id: u for u in User.objects.all()}
-    assert set(users) == {"SA-0001", "USR-0001", "USR-0002", "USR-0003"}
+    assert set(users) == {"SA-0001", "WA-0001", "BA-0001", "USR-0001"}
     assert all(u.status == UserStatus.ACTIVE and not u.must_change_password for u in users.values())
     assert users["SA-0001"].check_password(PASSWORDS["SA"])
     assert StockMovement.objects.count() == 10  # one ledger row per opening line

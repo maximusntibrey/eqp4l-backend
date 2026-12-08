@@ -16,7 +16,7 @@ Python 3.12, Django 5.2 LTS, PostgreSQL 18 (same major as production). Everythin
 3. Open <http://localhost:8000/health/>. Expected: `{"status":"ok","database":"ok"}`.
 
 4. The browser frontend (<http://localhost:5173> or <http://127.0.0.1:5173>) is already allowed: `.env.example` sets `CORS_ALLOWED_ORIGINS` and `CSRF_TRUSTED_ORIGINS` for both, and the CORS preflight allows `Idempotency-Key`. If you changed `.env` after the first start, run `docker compose up -d` again so the container re-reads it.
-5. Dev logins (passwords are the `DEV_*` values in `.env`): `SA-0001` Super Admin, `USR-0001` Warehouse Admin, `USR-0002` Branch Admin, `USR-0003` Front Staff, `USR-0004` Central Warehouse (read-only; needs `DEV_CENTRAL_WAREHOUSE_PASSWORD`, added to `.env.example`; copy that line into an older `.env`).
+5. Dev logins (passwords are the `DEV_*` values in `.env`): `SA-0001` Super Admin, `WA-0001` Warehouse Admin, `BA-0001` Branch Admin, `USR-0001` Front Staff, `USR-0002` Central Warehouse (an older local database is renamed by migration accounts 0007: its dev Warehouse and Branch Admins become `WA-0001` and `BA-0001`) (read-only; needs `DEV_CENTRAL_WAREHOUSE_PASSWORD`, added to `.env.example`; copy that line into an older `.env`).
 6. Prove the whole API from the command line (Python 3 only, no packages): `python scripts/api-smoke.py --login SA-0001 --password <DEV_SA_0001_PASSWORD>`. See `docs/RUNBOOK.md` "API smoke test".
 
 Other tasks: `.\scripts\dev.ps1 check` (the full check command), `test`, `shell`, `logs`, `down`, `reset-db` (asks before deleting local data).

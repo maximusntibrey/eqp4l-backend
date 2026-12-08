@@ -48,8 +48,9 @@ DEV_USERS = [
     ("BA", "Dev Branch Admin", c.BRANCH_ADMIN, "ACC"),
     ("FS", "Dev Front Staff", c.FRONT_STAFF, None),
     ("CW", "Dev Central Warehouse", c.CENTRAL_WAREHOUSE, None),  # optional: skipped without its password
+    ("WSA", "Dev Website Admin", c.WEBSITE_ADMIN, None),  # optional (CR17)
 ]
-OPTIONAL_KEYS = {"CW"}
+OPTIONAL_KEYS = {"CW", "WSA"}
 # Sample categories (with attributes) and items live in a data file next to this command: a fresh
 # system has no categories (CR1, B12.2), and the dev seed makes its own.
 SEED_DATA = json.loads((Path(__file__).parent / "dev_seed_data.json").read_text(encoding="utf-8"))

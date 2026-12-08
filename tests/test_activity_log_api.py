@@ -92,6 +92,28 @@ def test_filter_by_target_type_and_combined_filters(users: dict[str, Any], event
     assert call(sa, "GET", URL, {"target_type": "x" * 41}).status_code == 400
 
 
+def test_search_by_the_new_login_id_also_finds_events_under_a_retired_id(
+    users: dict[str, Any], events: Any
+) -> None:
+    from accounts.models import RetiredLoginId
+
+    ba = users["ba"]
+    RetiredLoginId.objects.create(login_id="USR-0800", user=ba, replaced_by=ba.login_id)
+    old = AuditEvent.objects.create(
+        action="old_done",
+        actor=ba,
+        actor_role="branch_admin",
+        actor_login_id="USR-0800",
+        location=ba.permanent_location,
+    )
+    other = AuditEvent.objects.create(action="other_done", actor_login_id="USR-0801", location=None)
+    sa = client_as(users["sa"])
+    for term in (ba.login_id, ba.login_id.lower()):
+        ids = {r["id"] for r in results(sa, search=term)}
+        assert old.pk in ids and other.pk not in ids
+    assert {r["id"] for r in results(sa, search="USR-0800")} == {old.pk}
+
+
 def test_search_covers_metadata_only(users: dict[str, Any], events: Any) -> None:
     sa = client_as(users["sa"])
     assert {r["target_ref"] for r in results(sa, search="ALPHA")} == {"SKU-1", "TRF-9"}  # case-insensitive

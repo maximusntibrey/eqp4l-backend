@@ -7,7 +7,7 @@ as "403 (role)" and is fine.
 
     python scripts/api-smoke.py --login SA-0001 --password '<DEV_SA_0001_PASSWORD>'
     python scripts/api-smoke.py --base http://localhost:8000 --origin http://localhost:5173 \
-        --login USR-0001 --password '...'     # password may also come from API_SMOKE_PASSWORD
+        --login WA-0001 --password '...'     # password may also come from API_SMOKE_PASSWORD
 
 Writes (SA/WA/BA/FS as allowed): a draft item, a user, a branch, a goods receipt, a dispatch received at a
 branch, a sale cancelled again, a CSV import dry run. They are real rows in the target database, so use a
