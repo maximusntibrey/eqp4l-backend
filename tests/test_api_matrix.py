@@ -309,7 +309,7 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         {SA},
         lambda w, r: (
             f"/api/v1/users/{w['target'].pk}/permissions/",
-            {"permissions": ["manage_prices"]},
+            {"permissions": ["discount"]},
             "json",
         ),
     ),
@@ -642,6 +642,35 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
     ("POST", "/api/v1/item-imports/"): (
         {SA, WA},
         lambda w, r: ("/api/v1/item-imports/", csv_upload(w), "multipart"),
+    ),
+    # contract 1.2.0 (B17.2, B17.5)
+    ("POST", "/api/v1/item-imports/review/"): (
+        {SA, WA},
+        lambda w, r: (
+            "/api/v1/item-imports/review/",
+            {k: v for k, v in csv_upload(w).items() if k != "dry_run"},
+            "multipart",
+        ),
+    ),
+    ("POST", "/api/v1/item-imports/confirm/"): (
+        {SA, WA},
+        lambda w, r: (
+            "/api/v1/item-imports/confirm/",
+            {
+                "rows": [
+                    {
+                        "row": 2,
+                        "cells": {"category": "Laptop", "opening_quantity": "3", "unit_cost": "100.00"},
+                    }
+                ],
+                "location_id": w["wh"].pk,
+            },
+            "json",
+        ),
+    ),
+    ("GET", "/api/v1/users/assignment-rules/"): (
+        {SA},
+        lambda w, r: ("/api/v1/users/assignment-rules/", None, "json"),
     ),
     # contract 1.0.0 (B15.2, B15.3, B15.7, B15.8, B15.9)
     ("GET", "/api/v1/receipts/{number}/shares/"): (

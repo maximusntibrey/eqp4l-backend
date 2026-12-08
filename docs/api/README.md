@@ -1,6 +1,6 @@
 # API contract
 
-`openapi.yaml` is the published contract (OpenAPI 3.0.3, version 1.1.0), written first for the frontend (`tasks.md` B1.3, workspace root).
+`openapi.yaml` is the published contract (OpenAPI 3.0.3, version 1.2.0), written first for the frontend (`tasks.md` B1.3, workspace root).
 
 - This file is the published contract. From B2 onward the drf-spectacular generated schema must match it; the diff is checked in B5.6.
 - Changes after publication need owner approval (SKILLS "API Development Standards"). Breaking changes only at a sprint boundary.
@@ -121,6 +121,24 @@ Planning view, not part of the published contract. **BUILT** = the operation exi
 `/auth/csrf/`, `/auth/login/`, `/auth/logout/`, `/auth/me/`, `/auth/password/`, `/working-branch/`, the `/users/` family, the `/branches/` family, `/dashboard/`, `/health/` (BUILT). `/auth/me/` carries the menu and permissions per role; `central_warehouse` is the extra read-only role flagged in D10.
 
 ## Changelog
+
+### 1.4.0 (CR10 follow-up, B17.2; additive)
+
+- `ItemImportReview` (and so `ItemImportConfirmReport`) gains the required array `ignored_columns` (strings; always `[]` on a confirm). `POST /item-imports/review/` no longer answers 400 for unknown or missing columns: unknown columns are dropped from the cells and listed (a legacy `brand`, `name`, `selling_price` column carries its hint in brackets); a missing `category`, `opening_quantity` or `unit_cost` column puts an empty cell and a per-field message on every affected row in `to_fix`. Still 400: encoding, size, no rows, repeated columns, no header. `POST /item-imports/` is unchanged and stays strict. `POST /item-imports/confirm/` accepts the `_extra` marker the review may return in a row's cells (it is dropped). A strict client must accept the new field.
+
+### 1.3.0 (BST1.1, CR17, Sprint 4; additive, flagged to the owner)
+
+- `RoleCode` gains `website_admin` (also in the two `role` filter enums of the activity log).
+- `ActionPermission` gains seven actions at the end: `shop.content.manage`, `shop.catalogue.publish`, `shop.orders.view`, `shop.orders.manage`, `shop.orders.fulfil`, `shop.reports.view`, `shop.settings.manage`. Super Admin holds all; Website Admin all but `shop.orders.fulfil`; Branch Admin and Front Staff only `shop.orders.fulfil` (own branch).
+- No path, field or status changed. `GET /users/assignment-rules/` lists the new role (no permission, no location). A Website Admin gets 403 on every inventory operation. Frontends sync deliberately and regenerate the typed client.
+
+### 1.2.0 (Sprint 4 Day 17, CR10 to CR14; additive, flagged to the owner)
+
+Flagged: these change what a client may send or see, so the frontend must sync deliberately (F17.1, F17.2, F17.4) and the owner approves the publication.
+- CR11 (B17.3): `CategoryWrite` no longer takes `internal_key`. Create takes `name` and an optional `attributes` array (each as `AttributeWrite`, all or nothing); the key is derived from the name (`gaming-laptop`, `-2` on a clash), fixed, and still returned read-only. A key sent by an old client is ignored (it was required before: this is the one request that used to fail with 400 when it was missing and now succeeds). PATCH takes `name` and `is_active`. The 409 text no longer mentions the key.
+- CR13 (B17.4): `LoginId` pattern widens to `^(SA|WA|BA|USR)-\d{4,}$`. New Warehouse and Branch Admins get WA- and BA- IDs; existing ones were renamed by migration `accounts.0007` (backup first, deploy with the release). A strict client that validates the old pattern must accept the new one. The old USR- ID of a renamed user no longer signs in and is never issued again.
+- CR14 (B17.5): new `GET /users/assignment-rules/` (`usersAssignmentRules`, SA): per role, the permissions it may hold and the kind of permanent location (`RoleAssignmentRule`). `PUT /users/{id}/permissions/` answers 400 for a permission the roles do not offer (before, only `receive_stock` was refused); `manage_prices` is now refused for Branch Admin, Front Staff and Central Warehouse. Changing a user's roles revokes grants the new roles do not offer.
+- CR10 (B17.2): new `POST /item-imports/review/` (`itemImportsReview`) and `POST /item-imports/confirm/` (`itemImportsConfirm`) with schemas `ItemImportReviewRequest`, `ItemImportReview`, `ItemImportConfirmRequest`, `ItemImportConfirmReport`, `ImportReviewRow`, `ImportFixRow`, `ImportDuplicateRow`, `ImportCells`. `POST /item-imports/` is unchanged.
 
 ### 1.1.0 (B16.1, Sprint 4 Day 16; additive only)
 

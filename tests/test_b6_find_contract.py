@@ -126,7 +126,7 @@ def test_generated_schema_matches_the_contract_for_every_b6_operation(tmp_path: 
     generated = yaml.safe_load(out.read_text(encoding="utf-8"))
     contract = yaml.safe_load(CONTRACT.read_text(encoding="utf-8"))
     gen_ops, ref_ops = b6_operations(generated), b6_operations(contract)
-    assert set(gen_ops) == set(ref_ops) and len(ref_ops) == 8  # nothing missing, nothing extra
+    assert set(gen_ops) == set(ref_ops) and len(ref_ops) == 10  # nothing missing, nothing extra
     for key, ref in ref_ops.items():
         gen = gen_ops[key]
         assert gen["operationId"] == ref["operationId"], key

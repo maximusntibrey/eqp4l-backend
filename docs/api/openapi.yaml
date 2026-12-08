@@ -1,13 +1,16 @@
 openapi: 3.0.3
 info:
   title: Payless4Laptops Inventory API
-  version: 1.1.0
+  version: 1.4.0
   description: |
     Contract-first API for Sprint 1 (B1.3). Published before the code; from B2 onward the
     drf-spectacular generated schema must match this file. Changes need owner approval.
     v0.1.2 (owner-approved 2026-11-24): see the changelog in docs/api/README.md.
     v0.9.0 (owner-approved 2026-11-30): generic categories and attributes (CR1), see the changelog.
     v0.10.0 (B14.22, Sprint 3 amendment): customers (CR5c), actual sale price and needs_minimum (CR8), see the changelog.
+    v1.4.0 (CR10 follow-up, additive): `ignored_columns` on the import review and confirm reports; the review no longer refuses a file for unknown or missing columns; see the changelog.
+    v1.3.0 (BST1.1, CR17, additive and flagged): role `website_admin` (RoleCode) and seven `shop.*` actions (ActionPermission); no new path or field, see the changelog.
+    v1.2.0 (Sprint 4 Day 17, additive and flagged): category create takes name plus attributes only (CR11), WA-/BA- login IDs (CR13), role assignment rules (CR14), CSV import review and confirm (CR10); see the changelog.
     v1.1.0 (B16.1, Sprint 4 Day 16, additive): branch stock adjustment and reversal requests with approval (`/branch-adjustments/`), actions `adjustments.request` and `adjustments.approve`, `reversal` reason type and movement type, `StockAdjustment.reverses_id`; see the changelog.
     v1.0.0 (B15.10, Sprint 3 Day 15): receipt sharing and public receipt (B15.2), stored report history (B15.3), price change requests (B15.7), dated promotions (B15.8), several pictures (B15.9), `staff_name` on the sale and the receipt snapshot, `image_urls` in the public catalogue; see the changelog.
     v0.11.0 (Sprint 3 Day 14, additive): receipt PDF (B14.13), sales and stock reports with PDF, CSV and XLSX (B14.15, B14.16), see the changelog.
@@ -412,8 +415,8 @@ paths:
       operationId: usersCreate
       summary: Create a user
       description: |
-        The login ID is generated (SA-0001 only for accounts created as Super Admin, otherwise
-        USR-0001) and never changes. The one-time password is returned once, here only, and is
+        The login ID is generated from the role (CR13): SA-0001 Super Admin, WA-0001 Warehouse Admin,
+        BA-0001 Branch Admin, otherwise USR-0001; it never changes. The one-time password is returned once, here only, and is
         valid 72 hours. The user must change it at first login.
       x-permission: SA (table rows 4, 6, 7)
       parameters:
@@ -433,6 +436,26 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/users/assignment-rules/:
+    get:
+      tags: [users]
+      operationId: usersAssignmentRules
+      summary: What each role may be given (CR14)
+      description: |
+        One row per role: the per-person permissions it may hold and the kind of permanent location it takes.
+        The user screens offer only this; the server enforces the same rules (a wrong-kind location or a
+        permission the role does not offer is 400).
+      x-permission: SA (table rows 4, 6, 7)
+      responses:
+        '200':
+          description: One rule per role.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/RoleAssignmentRule'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
   /api/v1/users/{id}/:
     parameters:
       - {$ref: '#/components/parameters/Id'}
@@ -557,8 +580,10 @@ paths:
       summary: Set the full list of per-person permissions
       description: |
         Missing codes are revoked, new codes are granted. Each grant and revoke is an audit event. A grant
-        never widens branch scope. `receive_stock` can be held only by a user with the Front Staff role
-        (table section 3), otherwise 400.
+        never widens branch scope. A permission the user's roles do not offer is 400 and nothing changes
+        (CR14, see `GET /users/assignment-rules/`: `receive_stock` Front Staff, `manage_prices` Super Admin and
+        Warehouse Admin, `discount` the four main roles). Changing a user's roles revokes the grants the new
+        roles do not offer.
       x-permission: SA (table row 8)
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
@@ -619,7 +644,7 @@ paths:
         '400': {$ref: '#/components/responses/ValidationError'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-        '409': {description: 'internal_key or name already in use, or Idempotency-Key reused.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '409': {description: 'Name already in use, or Idempotency-Key reused.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   /api/v1/categories/reorder/:
     post:
       tags: [categories]
@@ -2498,7 +2523,7 @@ paths:
         - {name: user_id, in: query, schema: {type: integer, minimum: 1}}
         - {name: branch_id, in: query, schema: {type: integer, minimum: 1}}
         - {name: action, in: query, schema: {type: string, maxLength: 60}}
-        - {name: role, in: query, schema: {type: string, enum: [super_admin, warehouse_admin, central_warehouse, branch_admin, front_staff]}}
+        - {name: role, in: query, schema: {type: string, enum: [super_admin, warehouse_admin, central_warehouse, branch_admin, front_staff, website_admin]}}
         - {name: target_type, in: query, schema: {type: string, maxLength: 40}}
         - {name: search, in: query, schema: {type: string, maxLength: 100}}
         - {name: ordering, in: query, schema: {type: string, enum: [timestamp, -timestamp, user, -user, action, -action]}}
@@ -2537,7 +2562,7 @@ paths:
         - {name: user_id, in: query, schema: {type: integer, minimum: 1}}
         - {name: branch_id, in: query, schema: {type: integer, minimum: 1}}
         - {name: action, in: query, schema: {type: string, maxLength: 60}}
-        - {name: role, in: query, schema: {type: string, enum: [super_admin, warehouse_admin, central_warehouse, branch_admin, front_staff]}}
+        - {name: role, in: query, schema: {type: string, enum: [super_admin, warehouse_admin, central_warehouse, branch_admin, front_staff, website_admin]}}
         - {name: target_type, in: query, schema: {type: string, maxLength: 40}}
         - {name: search, in: query, schema: {type: string, maxLength: 100}}
         - {name: ordering, in: query, schema: {type: string, enum: [timestamp, -timestamp, user, -user, action, -action]}}
@@ -2929,6 +2954,69 @@ paths:
         '409': {$ref: '#/components/responses/Conflict'}
         '413': {$ref: '#/components/responses/PayloadTooLarge'}
 
+  /api/v1/item-imports/review/:
+    post:
+      tags: [imports]
+      operationId: itemImportsReview
+      summary: Review a CSV before importing (CR10, step 1)
+      description: |
+        Same multipart file and columns as `POST /item-imports/`, but nothing is written. Every row lands in one
+        pile: `duplicates` (the same item as an existing item or an earlier row, dropped and listed with the
+        reason; the same SKU, or without a SKU the same category and attribute values, compared without case),
+        `to_fix` (missing or wrong data, returned whole with a message per field so the user can complete it) or
+        `ready`. Only a broken file (encoding, size, no rows, repeated or no header) is 400. Unknown columns are
+        ignored and listed in `ignored_columns`; a missing category, `opening_quantity` or `unit_cost` column gives
+        every affected row an empty cell and a message in `to_fix`. A row that only names the SKU of an
+        existing item is a stock row for it, not a duplicate; a row that claims that SKU with other details is
+        `to_fix`.
+      x-permission: SA, WA (table rows 19, 20)
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: {$ref: '#/components/schemas/ItemImportReviewRequest'}
+      responses:
+        '200':
+          description: The three piles.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ItemImportReview'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+  /api/v1/item-imports/confirm/:
+    post:
+      tags: [imports]
+      operationId: itemImportsConfirm
+      summary: Import the reviewed and corrected rows (CR10, step 2)
+      description: |
+        The user sends back every row it wants imported (the ready rows and the corrected ones). The server
+        keeps nothing between the two steps and checks everything again: duplicates are dropped again; if any row
+        is still incomplete nothing is imported (`committed` false, the rows to fix come back); otherwise the
+        batch is committed in one transaction like the one-step import. Always 200 with a report.
+      x-permission: SA, WA (table rows 19, 20)
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ItemImportConfirmRequest'}
+      responses:
+        '200':
+          description: The import result.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ItemImportConfirmReport'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+
 components:
   securitySchemes:
     sessionAuth:
@@ -3086,11 +3174,15 @@ components:
       example: '1250.00'
     LoginId:
       type: string
-      pattern: '^(SA|USR)-\d{4,}$'
-      example: USR-0001
+      description: |
+        CR13 (B17.4): the prefix follows the role at creation: SA Super Admin, WA Warehouse Admin, BA Branch Admin,
+        USR everyone else. Existing Warehouse and Branch Admins were renamed from USR- (the old ID no longer
+        signs in and is never issued again).
+      pattern: '^(SA|WA|BA|USR)-\d{4,}$'
+      example: WA-0001
     RoleCode:
       type: string
-      enum: [super_admin, warehouse_admin, central_warehouse, branch_admin, front_staff]
+      enum: [super_admin, warehouse_admin, central_warehouse, branch_admin, front_staff, website_admin]
     UserStatus:
       type: string
       description: |
@@ -3167,6 +3259,13 @@ components:
         - customers.edit
         - adjustments.request
         - adjustments.approve
+        - shop.content.manage
+        - shop.catalogue.publish
+        - shop.orders.view
+        - shop.orders.manage
+        - shop.orders.fulfil
+        - shop.reports.view
+        - shop.settings.manage
     ItemStatus:
       type: string
       description: |
@@ -3459,11 +3558,18 @@ components:
         attributes: {type: array, items: {$ref: '#/components/schemas/Attribute'}}
     CategoryWrite:
       type: object
-      description: Create needs internal_key and name. PATCH accepts name and is_active; sending internal_key on PATCH is 400.
+      description: |
+        CR11 (B17.3): a category is a name plus its attributes. Create needs `name` and may carry `attributes`
+        (each as in AttributeWrite; all or nothing). The `internal_key` is derived from the name, fixed once
+        created, and read-only: a key sent by a client is ignored. PATCH accepts `name` and `is_active` only
+        (a body with neither is 400).
       properties:
-        internal_key: {type: string}
         name: {type: string, maxLength: 50}
         is_active: {type: boolean}
+        attributes:
+          type: array
+          description: Create only. Names must differ from each other.
+          items: {$ref: '#/components/schemas/AttributeWrite'}
     Reorder:
       type: object
       required: [ids]
@@ -4064,6 +4170,98 @@ components:
               row: {type: integer, description: 'CSV row number; the header is row 1.'}
               field: {type: string, nullable: true, description: Column name.}
               message: {type: string}
+    RoleAssignmentRule:
+      type: object
+      required: [role, permissions, location_kind, location_required]
+      properties:
+        role: {$ref: '#/components/schemas/RoleCode'}
+        permissions:
+          type: array
+          items: {$ref: '#/components/schemas/PersonPermission'}
+        location_kind: {type: string, enum: [branch, warehouse, none]}
+        location_required: {type: boolean}
+    ImportCells:
+      type: object
+      description: One CSV row as column name to text (`category`, `sku`, `opening_quantity`, `unit_cost`, `min_price`, `max_price`, `reorder_level`, `bin_label`, or an attribute key).
+      additionalProperties: {type: string, maxLength: 500}
+    ImportReviewRow:
+      type: object
+      required: [row, cells]
+      properties:
+        row: {type: integer, minimum: 2, description: 'CSV row number; the header is row 1.'}
+        cells: {$ref: '#/components/schemas/ImportCells'}
+    ImportFixRow:
+      allOf:
+        - $ref: '#/components/schemas/ImportReviewRow'
+        - type: object
+          required: [errors]
+          properties:
+            errors:
+              type: array
+              items:
+                type: object
+                required: [field, message]
+                properties:
+                  field: {type: string, description: Column name; empty for a whole-row problem.}
+                  message: {type: string}
+    ImportDuplicateRow:
+      allOf:
+        - $ref: '#/components/schemas/ImportReviewRow'
+        - type: object
+          required: [reason, of_row, of_sku]
+          properties:
+            reason: {type: string}
+            of_row: {type: integer, nullable: true, description: The earlier row of this file it repeats.}
+            of_sku: {type: string, nullable: true, description: The existing item it repeats.}
+    ItemImportReviewRequest:
+      type: object
+      required: [file]
+      properties:
+        file: {type: string, format: binary, description: UTF-8 CSV.}
+        location_id: {type: integer, minimum: 1, description: 'Required for SA. WA may only load its own location.'}
+    ItemImportReview:
+      type: object
+      required: [location_id, rows, ready, to_fix, duplicates, ignored_columns, committed, batch_reference]
+      properties:
+        location_id: {type: integer}
+        rows: {type: integer, description: Rows read from the file.}
+        ignored_columns:
+          type: array
+          items: {type: string}
+          description: 'Header columns the import does not know. They are dropped from the cells, not an error. A legacy column (brand, name, selling_price) carries its hint in brackets. Always empty on a confirm.'
+        ready:
+          type: array
+          items: {$ref: '#/components/schemas/ImportReviewRow'}
+        to_fix:
+          type: array
+          items: {$ref: '#/components/schemas/ImportFixRow'}
+        duplicates:
+          type: array
+          items: {$ref: '#/components/schemas/ImportDuplicateRow'}
+        committed: {type: boolean, description: Always false on a review.}
+        batch_reference: {type: string, nullable: true, description: Always null on a review.}
+    ItemImportConfirmRequest:
+      type: object
+      required: [rows]
+      properties:
+        rows:
+          type: array
+          minItems: 1
+          maxItems: 5000
+          items: {$ref: '#/components/schemas/ImportReviewRow'}
+        location_id: {type: integer, minimum: 1}
+        file_name: {type: string, maxLength: 255, description: Kept on the batch.}
+    ItemImportConfirmReport:
+      allOf:
+        - $ref: '#/components/schemas/ItemImportReview'
+        - type: object
+          required: [imported, items_created, items_existing, opening_quantity_total]
+          properties:
+            batch_reference: {type: string, nullable: true, pattern: '^IMP-\d{6,}$', description: Null unless committed.}
+            imported: {type: integer}
+            items_created: {type: integer}
+            items_existing: {type: integer}
+            opening_quantity_total: {type: integer}
     CostedSale:
       description: '`Sale` plus `unit_cost` on each line. Returned only by `/costed-sales/` (SA).'
       allOf:
