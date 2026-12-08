@@ -54,6 +54,7 @@ Local compose, CI and the rehearsal use `postgres:18` (production is 18.7). The 
 
 ## Day 15 backend pieces (built; hosting steps still open)
 
+- Overdue reminders (B17.1): `python manage.py send_overdue_reminders`. An in-transit assignment or transfer older than `DISPATCH_OVERDUE_HOURS` (default 48) sends one in-app reminder to the receiving admins and the sending admins; reruns send nothing twice. Run it once or twice a day on the same cron service (hosting step needs the owner's go-ahead).
 - Scheduled reports: `python manage.py run_scheduled_reports` (optional `--now <ISO time>`). It makes yesterday's daily report, last week's (Monday to Sunday) and last month's, for every active branch and for all branches, as PDF, CSV and XLSX, stored once in `reports_generatedreport` (append-only, SHA-256 checked on download). It catches up missed runs (7 days, 4 weeks, 3 months), refuses to overlap (PostgreSQL advisory lock) and a rerun creates nothing twice. A failure writes `reports_reportrunlog`, raises an in-app alert to the Super Admins and exits non-zero. The Railway cron service that calls it (once a day at 00:30 Africa/Accra) is the O3.11 hosting step and needs the owner's go-ahead.
 - Customer data: `customer_retention [--days N] [--dry-run]` (monthly), `customer_export CUS-000012`, `customer_erase CUS-000012 --reason "..."`; policy in `docs/DATA_PROTECTION.md`. `CUSTOMER_RETENTION_DAYS` defaults to 2555 (placeholder).
 - Receipt e-mail: set `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS`, `DEFAULT_FROM_EMAIL`. Without `EMAIL_HOST` the e-mail channel answers `not_configured` and the secure link still works. `RECEIPT_LINK_BASE` is the public page of the frontend (links become `<base>/r/<token>`). `THROTTLE_PUBLIC_MISS` (default `10/min`) limits failed link lookups per address.
@@ -113,7 +114,7 @@ Restore is only to a throwaway database. Use `scripts/restore-test.sh` from Bash
 
 ```
 python scripts/api-smoke.py --login SA-0001 --password "<password>"
-python scripts/api-smoke.py --base https://staging.example --origin https://frontend.example --login USR-0001 --password "<password>"
+python scripts/api-smoke.py --base https://staging.example --origin https://frontend.example --login WA-0001 --password "<password>"
 ```
 
 Options: `--base` (default `http://localhost:8000`), `--origin` (default `http://localhost:5173`), `--login`, `--password` (or `API_SMOKE_PASSWORD`). The writes are real rows: run it against a local or staging stack, never production. `tests/test_api_matrix.py` is the pytest twin: every operation in `openapi.yaml` for every role, the Idempotency-Key rules, the CORS preflight of every write path and every GET response checked against its published schema.

@@ -205,7 +205,7 @@ REST_FRAMEWORK = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "Payless4Laptops Inventory API",
     "DESCRIPTION": "Inventory & warehouse system. The OpenAPI contract is the frontend's only link.",
-    "VERSION": "1.1.0",
+    "VERSION": "1.4.0",
     "SERVE_INCLUDE_SCHEMA": False,
     "ENUM_NAME_OVERRIDES": {
         "BranchTypeEnum": "branches.models.LocationKind",
@@ -242,6 +242,7 @@ DEV_SEED_PASSWORDS = {
     "BA": env.str("DEV_BRANCH_ADMIN_PASSWORD", default=""),
     "FS": env.str("DEV_FRONT_STAFF_PASSWORD", default=""),
     "CW": env.str("DEV_CENTRAL_WAREHOUSE_PASSWORD", default=""),  # optional
+    "WSA": env.str("DEV_WEBSITE_ADMIN_PASSWORD", default=""),  # optional (CR17)
 }
 
 # Customer data retention (B15.5, D17): days after the last sale before personal details are erased.
@@ -294,3 +295,6 @@ if SENTRY_DSN:
         # data_collection option replaces them. Locals may hold passwords or one-time passwords.
         data_collection=SENTRY_DATA_COLLECTION,  # type: ignore[arg-type]
     )
+
+# B17.1: an in-transit assignment or transfer older than this many hours triggers one reminder.
+DISPATCH_OVERDUE_HOURS = env.int("DISPATCH_OVERDUE_HOURS", default=48)
