@@ -56,6 +56,7 @@ class DispatchLine(models.Model):
     line_note = models.TextField(blank=True)  # required if accepted < sent (service rule)
 
     class Meta:
+        ordering = ["id"]  # B16.2: lines always come back in the order they were created
         constraints = [
             models.UniqueConstraint(fields=["dispatch", "item"], name="dispatch_lines_item_once"),
             models.CheckConstraint(condition=models.Q(qty_sent__gt=0), name="dispatch_lines_sent_positive"),
