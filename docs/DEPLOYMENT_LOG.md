@@ -29,6 +29,7 @@ Notes:
 - Migration head: inventory 0002, branches 0002, roles 0002, stock_ledger 0002, transfers 0002, sales 0001. Inventory 0003-0010 NOT applied; no pending plan on this revision.
 - Postgres 18.7 (Debian). Media: MEDIA_ROOT=/data/media on a separate mounted volume /data; directory does not exist yet (no pictures uploaded).
 - Mismatch: local Docker runs Postgres per compose; confirm the rehearsal DB major version matches 18 (follow-up).
+- 2026-12-07 O4.2: Postgres 18 aligned and digest-pinned in docker-compose.yml and the CI service (`postgres:18@sha256:64c8b0d3...`); production 18.7 (same major). Railway's own Postgres service is not controlled by these files; confirm its major with `scripts/verify-prod-state.sh` (owner go-ahead).
 - 2026-12-04 mismatch resolved in code (owner approved): local compose, CI service and migration rehearsal moved from postgres:16 to postgres:18 (production 18.7). Compose volume renamed `pgdata18`, mounted at `/var/lib/postgresql` (PG18 image layout); old PG16 volume `pgdata` untouched. Local upgrade steps: `docs/RUNBOOK.md`.
 - O3.6 (2026-11-30): AUTO_MIGRATE set to False on production eqp4l-backend with --skip-deploys (owner approved after O3.3 review). Takes effect at the next deploy; migrations then run only through scripts/migrate-gated.sh after a verified backup. Staging unchanged.
 - O3.6 (2026-11-30): AUTO_MIGRATE also set to False on staging eqp4l-backend with --skip-deploys (owner approved); staging now rehearses the gated path (scripts/migrate-gated.sh).

@@ -20,5 +20,10 @@ switch ($Task) {
         docker compose down --volumes
         docker compose up -d --build
     }
-    default    { Write-Error "Unknown task '$Task'. Use up|down|logs|check|test|shell|migrate|reset-db." }
+    "hooks"    {
+        # O4.1: installs the pre-commit hooks (ruff, gitleaks, secret-check). Needs Python 3 on the host and Docker is not used.
+        python -m pip install --user pre-commit==4.7.0
+        python -m pre_commit install
+    }
+    default    { Write-Error "Unknown task '$Task'. Use up|down|logs|check|test|shell|migrate|hooks|reset-db." }
 }

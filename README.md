@@ -22,6 +22,15 @@ Python 3.12, Django 5.2 LTS, PostgreSQL 18 (same major as production). Everythin
 Other tasks: `.\scripts\dev.ps1 check` (the full check command), `test`, `shell`, `logs`, `down`, `reset-db` (asks before deleting local data).
 Without PowerShell: `docker compose up -d --build`, `docker compose run --rm web bash scripts/check.sh`, `docker compose down`.
 
+## Secret scanning and dependency updates (O4.1, O4.2)
+
+- Install the pre-commit hooks once per clone (needs Python 3 on the host): `.\scripts\dev.ps1 hooks`, or `pip install pre-commit==4.7.0` then `pre-commit install`. Hooks: ruff, ruff-format, gitleaks v8.30.1 (`.gitleaks.toml`) and `scripts/secret-check.sh`. A staged secret aborts the commit.
+- Scan on demand without installing anything (Docker only): `docker run --rm -v "${PWD}:/repo:ro" zricethezav/gitleaks:v8.30.1 git /repo --no-banner --redact -c /repo/.gitleaks.toml`
+- CI runs the same scan over the full history (job `secrets` in `.github/workflows/ci.yml`).
+- GitHub push protection (owner setting, not code): Settings > Code security > Secret protection > enable "Secret scanning" and "Push protection". Or: `gh api -X PATCH repos/<owner>/eqp4l-backend -f 'security_and_analysis[secret_scanning][status]=enabled' -f 'security_and_analysis[secret_scanning_push_protection][status]=enabled'`.
+- Dependabot (`.github/dependabot.yml`) opens weekly PRs (Monday) against `develop` for pip, Dockerfile and compose images, and GitHub Actions. Base images are pinned by digest; Dependabot bumps tag and digest together.
+- PostgreSQL is 18 everywhere: `docker-compose.yml` and the CI service use the same digest-pinned `postgres:18`; production runs 18.7.
+
 ## The one check command
 
 ```
