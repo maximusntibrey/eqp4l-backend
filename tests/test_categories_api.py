@@ -137,14 +137,11 @@ def test_sa_and_wa_create_update_and_deactivate_a_category(users: dict[str, Any]
 @pytest.mark.parametrize(
     "payload, field",
     [
-        ({"internal_key": "Bad Key", "name": "X"}, "internal_key"),
-        ({"internal_key": "1abc", "name": "X"}, "internal_key"),
-        ({"name": "X"}, "internal_key"),
+        ({}, "name"),
         ({"internal_key": "ok"}, "name"),
-        ({"internal_key": "ok", "name": "   "}, "name"),
-        ({"internal_key": "ok", "name": "x" * 51}, "name"),
-        ({"internal_key": "laptop", "name": "Other"}, "internal_key"),
-        ({"internal_key": "ok", "name": "laptop"}, "name"),
+        ({"name": "   "}, "name"),
+        ({"name": "x" * 51}, "name"),
+        ({"name": "laptop"}, "name"),
     ],
 )
 def test_category_bad_input_gets_the_standard_error(
@@ -161,7 +158,7 @@ def test_category_patch_rules(users: dict[str, Any], laptop: Category) -> None:
     factories.category("Accessory")
     url = f"{CATS}{laptop.pk}/"
     assert call(sa, "PATCH", url, {}).status_code == 400
-    assert call(sa, "PATCH", url, {"internal_key": "computer"}).json()["errors"][0]["field"] == "internal_key"
+    assert call(sa, "PATCH", url, {"internal_key": "computer"}).status_code == 400  # CR11: no key writes
     assert call(sa, "PATCH", url, {"name": "Accessory"}).status_code == 409
     assert call(sa, "PATCH", f"{CATS}99999/", {"name": "Q"}).status_code == 404
     assert call(sa, "PATCH", url, {"is_active": "maybe"}).status_code == 400

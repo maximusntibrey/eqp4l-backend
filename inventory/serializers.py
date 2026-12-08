@@ -51,14 +51,6 @@ class CategorySerializer(serializers.ModelSerializer[Category]):
         ]
 
 
-class CategoryWriteSerializer(serializers.Serializer[object]):
-    """Create needs internal_key and name; PATCH sends name and/or is_active (the key is fixed)."""
-
-    internal_key = serializers.CharField(max_length=50, required=False)
-    name = serializers.CharField(max_length=50, required=False)
-    is_active = serializers.BooleanField(required=False)
-
-
 class AttributeWriteSerializer(serializers.Serializer[object]):
     """Create needs name and data_type (the key is generated from the name when omitted); PATCH sends name,
     options, required, is_active, unit, help_text, is_searchable and show_in_list."""
@@ -73,6 +65,15 @@ class AttributeWriteSerializer(serializers.Serializer[object]):
     help_text = serializers.CharField(max_length=200, allow_blank=True, required=False)  # type: ignore[assignment]
     is_searchable = serializers.BooleanField(required=False)
     show_in_list = serializers.BooleanField(required=False)
+
+
+class CategoryWriteSerializer(serializers.Serializer[object]):
+    """CR11 (B17.3): a category is a name plus its attributes. Create takes `name` and optional `attributes`
+    (the key is derived from the name and fixed); PATCH sends `name` and/or `is_active`."""
+
+    name = serializers.CharField(max_length=50, required=False)
+    is_active = serializers.BooleanField(required=False)
+    attributes = AttributeWriteSerializer(many=True, required=False)
 
 
 class ReorderSerializer(serializers.Serializer[object]):

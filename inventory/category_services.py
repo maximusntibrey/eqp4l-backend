@@ -23,7 +23,6 @@ from inventory.models import Attribute, AttributeDataType, Category
 from roles.permissions import require_action
 from roles.services import active_role
 
-CATEGORY_KEY = re.compile(r"^[a-z][a-z0-9-]{0,49}$")
 ATTRIBUTE_KEY = re.compile(r"^[a-z][a-z0-9_]{0,49}$")
 KEY_MAX = 50
 ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -117,23 +116,44 @@ def _name(data: dict[str, Any], current: str | None = None) -> str:
 # ---- categories -----------------------------------------------------------------------------------------
 
 
+def generate_category_key(name: str) -> str:
+    """Internal key derived from the name: lowercase ASCII words joined by hyphens, starting with a letter.
+
+    Unique among all categories, retired names included (a clash gets -2, -3, ...). The caller holds the
+    transaction; the unique constraint on the key has the last word under concurrency.
+    """
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    base = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
+    if not base or not base[0].isalpha():
+        base = f"c-{base}".rstrip("-")
+    base = base[:KEY_MAX].rstrip("-")
+    taken = set(
+        Category.objects.filter(internal_key__startswith=base[:40]).values_list("internal_key", flat=True)
+    )
+    candidate, number = base, 1
+    while candidate in taken:
+        number += 1
+        suffix = f"-{number}"
+        candidate = f"{base[: KEY_MAX - len(suffix)].rstrip('-')}{suffix}"
+    return candidate
+
+
 def create_category(request: HttpRequest, actor: User, data: dict[str, Any]) -> Category:
+    """CR11 (B17.3): a category is a name plus its attributes. The key is derived, never sent."""
     require_action(actor, "items.manage")
-    key = str(data.get("internal_key", ""))
-    if not CATEGORY_KEY.match(key):
-        raise ApiError(
-            400,
-            "validation_error",
-            "Use lowercase letters, digits and hyphens, starting with a letter.",
-            "internal_key",
-        )
     name = _name(data)
+    specs = list(data.get("attributes") or [])
+    seen: set[str] = set()
+    for spec in specs:
+        label = str(spec.get("name", "")).strip().lower()
+        if label in seen:
+            raise ApiError(400, "validation_error", "Attribute names must be different.", "attributes")
+        seen.add(label)
     try:
         with transaction.atomic():
-            if Category.objects.filter(internal_key=key).exists():
-                raise IntegrityError
             if Category.objects.filter(name__iexact=name).exists():
                 raise ApiError(409, "conflict", "That category name is already in use.", "name")
+            key = generate_category_key(name)
             category = Category.objects.create(
                 internal_key=key,
                 name=name,
@@ -141,8 +161,12 @@ def create_category(request: HttpRequest, actor: User, data: dict[str, Any]) -> 
                 display_order=_next_order(Category),
             )
             _record(request, actor, "category_created", "category", key, after=category_values(category))
+            for spec in specs:
+                create_attribute(
+                    request, actor, category.pk, {k: v for k, v in spec.items() if k != "internal_key"}
+                )
     except IntegrityError:
-        raise ApiError(409, "conflict", "That internal key is already in use.", "internal_key") from None
+        raise ApiError(409, "conflict", "That category name is already in use.", "name") from None
     return category
 
 
@@ -150,8 +174,10 @@ def update_category(request: HttpRequest, actor: User, category_id: int, data: d
     require_action(actor, "items.manage")
     if not data:
         raise ApiError(400, "validation_error", "Send a name or is_active to change.")
-    if "internal_key" in data:
-        raise ApiError(400, "validation_error", "The internal key cannot be changed.", "internal_key")
+    if "attributes" in data:
+        raise ApiError(
+            400, "validation_error", "Change attributes through the attribute endpoints.", "attributes"
+        )
     with transaction.atomic():
         category = Category.objects.select_for_update().filter(pk=category_id).first()
         if category is None:
