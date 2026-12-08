@@ -422,36 +422,28 @@ def test_grant_and_revoke_per_person_permissions_with_audit(users: dict[str, Any
     url = f"{URL}{users['fs'].pk}/permissions/"
     assert call(sa, "GET", url).json() == {"permissions": []}
     assert "dispatches.receive" not in fs.get("/api/v1/auth/me/").json()["permissions"]
-    response = call(sa, "PUT", url, {"permissions": ["receive_stock", "manage_prices", "discount"]})
+    response = call(sa, "PUT", url, {"permissions": ["receive_stock", "discount"]})
     assert response.status_code == 200
-    assert response.json() == {"permissions": ["receive_stock", "manage_prices", "discount"]}
+    assert response.json() == {"permissions": ["receive_stock", "discount"]}
     me = fs.get("/api/v1/auth/me/").json()
     # CR2 (D12): the grants are stored and listed, but unlock no action any more
     assert not {"dispatches.receive", "prices.manage"} & set(me["permissions"])
-    assert me["user"]["permissions"] == ["receive_stock", "manage_prices", "discount"]
-    assert call(sa, "PUT", url, {"permissions": ["manage_prices"]}).json() == {
-        "permissions": ["manage_prices"]
-    }
+    assert me["user"]["permissions"] == ["receive_stock", "discount"]
+    assert call(sa, "PUT", url, {"permissions": ["discount"]}).json() == {"permissions": ["discount"]}
     me = fs.get("/api/v1/auth/me/").json()
     assert "dispatches.receive" not in me["permissions"] and "prices.manage" not in me["permissions"]
     actions = list(AuditEvent.objects.filter(action__startswith="permission_").order_by("id"))
     assert [(e.action, (e.after_values or e.before_values)["permission"]) for e in actions] == [  # type: ignore[index]
         ("permission_granted", "discount"),
-        ("permission_granted", "manage_prices"),
         ("permission_granted", "receive_stock"),
-        ("permission_revoked", "discount"),
         ("permission_revoked", "receive_stock"),
     ]
     assert all(e.actor_id == users["sa"].pk and e.target_ref == users["fs"].login_id for e in actions)
-    assert UserPermission.objects.filter(user=users["fs"]).count() == 3  # revoked rows are kept
-    assert (
-        call(sa, "PUT", url, {"permissions": ["manage_prices"]}).status_code == 200
-    )  # no change, no new audit
-    assert AuditEvent.objects.filter(action__startswith="permission_").count() == 5
+    assert UserPermission.objects.filter(user=users["fs"]).count() == 2  # revoked rows are kept
+    assert call(sa, "PUT", url, {"permissions": ["discount"]}).status_code == 200  # no change, no new audit
+    assert AuditEvent.objects.filter(action__startswith="permission_").count() == 3
     assert call(sa, "PUT", url, {"permissions": []}).json() == {"permissions": []}
-    assert call(sa, "PUT", url, {"permissions": ["manage_prices"]}).json() == {
-        "permissions": ["manage_prices"]
-    }
+    assert call(sa, "PUT", url, {"permissions": ["discount"]}).json() == {"permissions": ["discount"]}
 
 
 def test_a_grant_never_widens_branch_scope(users: dict[str, Any], locations: Any) -> None:
@@ -477,13 +469,16 @@ def test_permissions_bad_input(bad: Any, users: dict[str, Any]) -> None:
     assert not UserPermission.objects.exists()  # receive_stock is for Front Staff only (table s3)
 
 
-def test_manage_prices_and_discount_may_be_held_by_any_role_and_unknown_user_is_404(
-    users: dict[str, Any],
-) -> None:
-    sa = client_as(users["sa"])
-    for key in ("wa", "ba", "fs"):
+def test_price_and_discount_grants_follow_the_role_and_unknown_user_is_404(users: dict[str, Any]) -> None:
+    sa = client_as(
+        users["sa"]
+    )  # CR14 (B17.5): manage_prices is for SA and WA only, discount for the four roles
+    wa_url = f"{URL}{users['wa'].pk}/permissions/"
+    assert call(sa, "PUT", wa_url, {"permissions": ["manage_prices", "discount"]}).status_code == 200
+    for key in ("ba", "fs"):
         url = f"{URL}{users[key].pk}/permissions/"
-        assert call(sa, "PUT", url, {"permissions": ["manage_prices", "discount"]}).status_code == 200
+        assert call(sa, "PUT", url, {"permissions": ["manage_prices"]}).status_code == 400
+        assert call(sa, "PUT", url, {"permissions": ["discount"]}).status_code == 200
     assert call(sa, "PUT", f"{URL}99999/permissions/", {"permissions": []}).status_code == 404
     assert call(sa, "GET", f"{URL}99999/permissions/").status_code == 404
 
