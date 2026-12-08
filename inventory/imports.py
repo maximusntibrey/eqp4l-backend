@@ -77,7 +77,16 @@ class RowPlan:
     unit_cost: Decimal
 
 
-def _parse(upload: UploadedFile) -> list[tuple[int, dict[str, str]]]:
+def _parse(upload: UploadedFile, lenient: bool = False) -> list[tuple[int, dict[str, str]]]:
+    """Strict (the one-step import): unknown or missing columns refuse the file."""
+    return _parse_file(upload, lenient)[0]
+
+
+def _parse_file(
+    upload: UploadedFile, lenient: bool = False
+) -> tuple[list[tuple[int, dict[str, str]]], list[str]]:
+    """Rows and the ignored columns. `lenient` (the review, CR10): unknown columns are dropped and listed,
+    and a missing category or required column becomes an empty cell in every row, so it can be fixed."""
     if upload.size is not None and upload.size > MAX_BYTES:
         raise ApiError(413, "file_too_large", "The file is larger than 2 MB.", "file")
     try:
@@ -95,7 +104,11 @@ def _parse(upload: UploadedFile) -> list[tuple[int, dict[str, str]]]:
     unknown = [h for h in header if h not in BASE_COLUMNS and h not in attribute_keys]
     legacy = [LEGACY_HINTS[h] for h in unknown if h in LEGACY_HINTS]
     missing = [h for h in REQUIRED_COLUMNS if h not in header]
-    if unknown or missing:
+    ignored = [f"{h} ({LEGACY_HINTS[h]})" if h in LEGACY_HINTS else h for h in unknown]
+    fill: list[str] = []
+    if lenient:
+        fill = [c for c in ITEM_COLUMNS + REQUIRED_COLUMNS if c not in header]
+    elif unknown or missing:
         problem = (
             (f"Unknown columns: {', '.join(unknown)}. " if unknown else "")
             + (f"({'; '.join(legacy)}.) " if legacy else "")
@@ -109,15 +122,21 @@ def _parse(upload: UploadedFile) -> list[tuple[int, dict[str, str]]]:
             if len(rows) >= MAX_ROWS:
                 raise ApiError(400, "validation_error", f"At most {MAX_ROWS} rows per file.", "file")
             if any((v or "").strip() for v in row.values() if isinstance(v, str)):
-                cells = {k: (v or "").strip() for k, v in row.items() if isinstance(v, str)}
+                cells = {
+                    k: (v or "").strip()
+                    for k, v in row.items()
+                    if isinstance(v, str) and not (lenient and k in unknown)
+                }
                 if row.get(EXTRA):
                     cells[EXTRA] = "1"
+                if lenient:
+                    cells.update(dict.fromkeys(fill, ""))
                 rows.append((number, cells))
     except csv.Error:
         raise ApiError(400, "validation_error", "The file is not a valid CSV.", "file") from None
     if not rows:
         raise ApiError(400, "validation_error", "The file has no data rows.", "file")
-    return rows
+    return rows, ignored
 
 
 def _whole(value: str, field: str) -> int:
@@ -325,7 +344,9 @@ def import_items(
         if errors or dry_run:
             transaction.set_rollback(True)
         else:
-            reference = _commit(request, actor, role, location, plans, len(rows), upload, operation_id)
+            reference = _commit(
+                request, actor, role, location, plans, len(rows), upload.name or "", operation_id
+            )
     return {
         "dry_run": dry_run,
         "committed": reference is not None,
@@ -346,13 +367,13 @@ def _commit(
     location: Location,
     plans: list[RowPlan],
     row_count: int,
-    upload: UploadedFile,
+    file_name: str,
     operation_id: uuid.UUID,
 ) -> str:
     batch = ImportBatch.objects.create(
         reference=_next_reference(),
         location=location,
-        file_name=(upload.name or "")[:255],
+        file_name=file_name[:255],
         row_count=row_count,
         imported_by=actor,
         operation_id=operation_id,
