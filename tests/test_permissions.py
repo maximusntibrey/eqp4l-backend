@@ -69,6 +69,14 @@ EXPECTED: dict[str, set[str]] = {
     "customers.edit": {SA, WA},  # M26
     "adjustments.request": {SA, BA, FS},  # M27 (B16.1)
     "adjustments.approve": {SA, BA},  # M28 (B16.1)
+    # CR17 (BST1.1): Website Admin (WSA) is checked in tests/test_bst1_1_website_admin.py
+    "shop.content.manage": {SA},  # S1
+    "shop.catalogue.publish": {SA},  # S2
+    "shop.orders.view": {SA},  # S3
+    "shop.orders.manage": {SA},  # S4
+    "shop.orders.fulfil": {SA, BA, FS},  # S5 (own branch)
+    "shop.reports.view": {SA},  # S6
+    "shop.settings.manage": {SA},  # S7
 }
 MENUS = {
     FS: ["Sell", "Find", "Stock", "Receive", "Sales"],
@@ -80,7 +88,7 @@ MENUS = {
 
 
 def test_expected_matrix_covers_every_action() -> None:
-    assert set(EXPECTED) == set(ACTIONS) and len(ACTIONS) == 40
+    assert set(EXPECTED) == set(ACTIONS) and len(ACTIONS) == 47
 
 
 def test_effective_actions_match_the_permission_table_for_every_role(users: dict[str, Any]) -> None:

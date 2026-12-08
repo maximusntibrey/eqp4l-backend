@@ -12,7 +12,6 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.models import User
-from accounts.permissions import IsActiveAccount, PasswordChangeNotRequired
 from accounts.serializers import BranchSerializer, ErrorSerializer
 from branches import services
 from branches.models import Location, LocationKind
@@ -47,13 +46,18 @@ def _manage() -> list[BasePermission]:
     return [p() for p in action_permissions("branches.manage")]
 
 
+def _view() -> list[BasePermission]:
+    return [p() for p in action_permissions("branches.view")]
+
+
 class BranchListCreateView(generics.GenericAPIView[Location]):
     filter_backends = ()
 
     def get_permissions(self) -> list[BasePermission]:
-        # Reading is open to every logged-in user (row 12); creating is Super Admin only (row 11).
+        # Reading is open to every inventory role (row 12, `branches.view`; not Website Admin, CR17);
+        # creating is Super Admin only (row 11).
         if self.request.method == "GET":
-            return [IsActiveAccount(), PasswordChangeNotRequired()]
+            return _view()
         return _manage()
 
     @extend_schema(
@@ -97,7 +101,7 @@ class BranchListCreateView(generics.GenericAPIView[Location]):
 class BranchDetailView(APIView):
     def get_permissions(self) -> list[BasePermission]:
         if self.request.method == "GET":
-            return [IsActiveAccount(), PasswordChangeNotRequired()]
+            return _view()
         return _manage()
 
     @extend_schema(

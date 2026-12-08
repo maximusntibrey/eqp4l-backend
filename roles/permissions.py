@@ -62,6 +62,15 @@ ACTIONS = [
     "customers.edit",  # M26 (B13.18): SA, WA
     "adjustments.request",  # M27 (B16.1): file a branch stock adjustment or reversal (SA, BA own branch, FS)
     "adjustments.approve",  # M28 (B16.1): decide one (SA; BA own branch, never their own request)
+    # CR17 (BST1.1, PERMISSION_TABLE section C): the online store. Super Admin and Website Admin hold all but
+    # `shop.orders.fulfil`, which is the branch pickup action of Branch Admin and Front Staff (own branch).
+    "shop.content.manage",  # banners, pages, collections (store CMS)
+    "shop.catalogue.publish",  # publish-online flag and online item fields
+    "shop.orders.view",  # online orders, all branches
+    "shop.orders.manage",  # cancel and refund online orders
+    "shop.orders.fulfil",  # enter or scan an order code, mark ready, collected, refuse: own branch only
+    "shop.reports.view",  # online sales, abandoned orders, refunds
+    "shop.settings.manage",  # pickup per branch, hours, reservation windows, contacts
 ]
 
 _EVERYONE = {
@@ -139,7 +148,20 @@ ROLE_ACTIONS: dict[str, frozenset[str]] = {
             "customers.view",  # M25: customers of the own branch's sales only
             "adjustments.request",  # M27: own branch
             "adjustments.approve",  # M28: own branch, not their own request
+            "shop.orders.fulfil",  # CR17: the own branch's pickup orders only (can_act_in)
         }  # own branch (OQ-5)
+    ),
+    # CR17: shop.* only, plus its own notifications. No stock, cost, user, transfer, POS action or location.
+    c.WEBSITE_ADMIN: frozenset(
+        {
+            "notifications.view",
+            "shop.content.manage",
+            "shop.catalogue.publish",
+            "shop.orders.view",
+            "shop.orders.manage",
+            "shop.reports.view",
+            "shop.settings.manage",
+        }
     ),
     # M6: Front Staff have no warehouse or dispatch reads. M11: they cannot approve receipts.
     c.FRONT_STAFF: frozenset(
@@ -151,6 +173,7 @@ ROLE_ACTIONS: dict[str, frozenset[str]] = {
             "receipts.download",
             "customers.view",
             "adjustments.request",  # M27: the working branch (OQ-78)
+            "shop.orders.fulfil",  # CR17: the working branch's pickup orders only (can_act_in)
         }
     ),
 }

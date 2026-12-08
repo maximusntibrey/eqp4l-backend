@@ -291,3 +291,18 @@ OQ-4 to OQ-19 were approved by the owner on 2026-11-23 and are folded into the c
 OQ-20 (brand management by SA and WA, 5 MB JPEG/PNG/WebP image, Discontinued final, dashboard fields as in the contract) and OQ-21 (only SA or a Manage prices holder sends `selling_price`; activation needs no price; sale blocked until a price exists) were approved by the owner on 2026-11-23 (contract v0.1.1). Contract v0.1.1 also limits `GET /working-branch/` to FS and SA (row 10) and serves cost only through SA/WA operations (row 14).
 
 Still **OPEN**: OQ-22 (when an account is `pending_activation`).
+
+## C. Online store (CR17, BST1.1)
+
+New role **Website Admin** (`website_admin`, WSA): `shop.*` actions and its own notifications only. No stock, cost, price, user, transfer, POS or audit action and no location, so every inventory operation answers it 403. Super Admin holds every `shop.*` action. Branch Admin and Front Staff hold only `shop.orders.fulfil`, for their own branch (working branch for Front Staff). Warehouse Admin and `central_warehouse` hold none. Source: docs/STOREFRONT_PLAN.md sections 5.1 and 7. The role assignment rules are the same as for other roles: only a Super Admin creates a Website Admin, with no location and no per-person permission. Status: **Encoded** (BST1.1); the endpoints behind the actions are later CR17 rows. Defaults for the owner to confirm: see OQ-BST1-1.
+
+| # | Action | SA | WSA | BA | FS | WA | CW | Code |
+|---|---|---|---|---|---|---|---|---|
+| S1 | Store content: banners, pages, collections | Y | Y | N | N | N | N | `shop.content.manage` |
+| S2 | Publish items online, online item fields | Y | Y | N | N | N | N | `shop.catalogue.publish` |
+| S3 | View online orders, all branches | Y | Y | N | N | N | N | `shop.orders.view` |
+| S4 | Cancel and refund online orders | Y | Y | N | N | N | N | `shop.orders.manage` |
+| S5 | Fulfil pickup orders (code, ready, collected, refuse) | Y | N | own branch | own working branch | N | N | `shop.orders.fulfil` |
+| S6 | Online reports | Y | Y | N | N | N | N | `shop.reports.view` |
+| S7 | Store settings | Y | Y | N | N | N | N | `shop.settings.manage` |
+
