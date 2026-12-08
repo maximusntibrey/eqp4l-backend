@@ -29,6 +29,7 @@ class MovementType(models.TextChoices):
     ADJUSTMENT_LOSS = "adjustment_loss"
     ADJUSTMENT_FOUND = "adjustment_found"
     ADJUSTMENT_COUNT = "adjustment_count"
+    ADJUSTMENT_REVERSAL = "adjustment_reversal"  # B16.1: compensates an earlier adjustment, linked to its row
 
 
 class SourceType(models.TextChoices):

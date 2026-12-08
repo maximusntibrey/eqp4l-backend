@@ -94,6 +94,23 @@ def _adjustment_url(w: dict[str, Any]) -> str:
     return f"/api/v1/stock-adjustments/{made.json()['id']}/"
 
 
+def _branch_request(w: dict[str, Any], role: str | None = None) -> int:
+    """File a branch adjustment request at branch A as `role` (default: the Super Admin); returns its id."""
+    who = role or SA
+    client = client_for(who, w)
+    body = {
+        "branch_id": w["a"].pk,
+        "reason_type": "found",
+        "reason": "Matrix",
+        "lines": [{"item_id": w["item"].pk, "quantity": 1}],
+    }
+    made = client.post(
+        "/api/v1/branch-adjustments/", body, format="json", HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4())
+    )
+    assert made.status_code == 201, made.content
+    return int(made.json()["id"])
+
+
 def _share_url(w: dict[str, Any], suffix: str = "") -> str:
     """A live share of the world's receipt; the token is fixed so the public URL is known."""
     from datetime import timedelta
@@ -387,6 +404,39 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
     ("GET", "/api/v1/stock-adjustments/{id}/"): (
         {SA, WA, CW},
         lambda w, r: (_adjustment_url(w), None, "json"),
+    ),
+    ("GET", "/api/v1/branch-adjustments/"): (
+        {SA, BA, FS},
+        lambda w, r: ("/api/v1/branch-adjustments/", None, "json"),
+    ),
+    ("POST", "/api/v1/branch-adjustments/"): (
+        {SA, BA, FS},
+        lambda w, r: (
+            "/api/v1/branch-adjustments/",
+            {
+                "branch_id": w["a"].pk,
+                "reason_type": "found",
+                "reason": "Matrix",
+                "lines": [{"item_id": w["item"].pk, "quantity": 1}],
+            },
+            "json",
+        ),
+    ),
+    ("GET", "/api/v1/branch-adjustments/{id}/"): (
+        {SA, BA, FS},
+        lambda w, r: (
+            f"/api/v1/branch-adjustments/{_branch_request(w, r if r in (SA, BA, FS) else SA)}/",
+            None,
+            "json",
+        ),
+    ),
+    ("POST", "/api/v1/branch-adjustments/{id}/decision/"): (
+        {SA, BA},
+        lambda w, r: (
+            f"/api/v1/branch-adjustments/{_branch_request(w)}/decision/",
+            {"decision": "approved"},
+            "json",
+        ),
     ),
     ("GET", "/api/v1/costed-items/"): ({SA, WA}, lambda w, r: ("/api/v1/costed-items/", None, "json")),
     ("GET", "/api/v1/costed-items/{id}/"): (

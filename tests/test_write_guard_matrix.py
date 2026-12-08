@@ -96,8 +96,9 @@ def test_every_write_is_refused_without_the_csrf_token_and_changes_nothing(
     allowed, build = spec
     role = sorted(allowed)[0]
     client, _token = enforcing_client(role, w)
+    request = build(w, role)  # a builder may set up records (and their audit rows) first
     audit, ledger = AuditEvent.objects.count(), StockMovement.objects.count()
-    response = call(client, op[0], build(w, role), token=None, key=True)
+    response = call(client, op[0], request, token=None, key=True)
     assert response.status_code == 403, (op, response.status_code, response.content)
     assert (AuditEvent.objects.count(), StockMovement.objects.count()) == (audit, ledger)
 

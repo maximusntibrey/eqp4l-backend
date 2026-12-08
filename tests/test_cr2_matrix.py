@@ -52,6 +52,8 @@ ROW_ACTIONS: dict[str, tuple[list[str], str]] = {
     "M24": (["working_branch.select"], "any"),
     "M25": (["customers.view"], "any"),
     "M26": (["customers.edit"], "any"),
+    "M27": (["adjustments.request"], "any"),
+    "M28": (["adjustments.approve"], "any"),
 }
 RULE_ONLY = {"M23"}  # self-approval is a rule, not an action
 
@@ -72,8 +74,8 @@ def holds(cell: str, mode: str) -> bool:
     return mode == "any" or cell.startswith("Y") or cell.lower().startswith("all")
 
 
-def test_the_table_has_every_row_from_m1_to_m26() -> None:
-    assert list(matrix()) == [f"M{i}" for i in range(1, 27)]
+def test_the_table_has_every_row_from_m1_to_m28() -> None:
+    assert list(matrix()) == [f"M{i}" for i in range(1, 29)]
     assert set(ROW_ACTIONS) | RULE_ONLY == set(matrix())
 
 
@@ -98,7 +100,7 @@ def test_m23_self_approval_is_a_super_admin_rule_only() -> None:
 
 def test_every_role_action_is_a_listed_action_and_none_is_unused() -> None:
     listed = set(ACTIONS)
-    assert len(ACTIONS) == len(listed) == 38
+    assert len(ACTIONS) == len(listed) == 40
     held = set().union(*ROLE_ACTIONS.values())
     assert held <= listed
     assert listed - held == set()  # every action is held by someone (SA at least)

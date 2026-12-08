@@ -20,6 +20,9 @@ APPEND_ONLY_TABLES = [
     "inventory_importbatch",
     "warehouse_stockadjustment",
     "warehouse_stockadjustmentline",
+    "warehouse_adjustmentrequest",
+    "warehouse_adjustmentrequestline",
+    "warehouse_adjustmentdecision",
     "reports_generatedreport",
 ]
 

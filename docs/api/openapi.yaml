@@ -1,13 +1,14 @@
 openapi: 3.0.3
 info:
   title: Payless4Laptops Inventory API
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Contract-first API for Sprint 1 (B1.3). Published before the code; from B2 onward the
     drf-spectacular generated schema must match this file. Changes need owner approval.
     v0.1.2 (owner-approved 2026-11-24): see the changelog in docs/api/README.md.
     v0.9.0 (owner-approved 2026-11-30): generic categories and attributes (CR1), see the changelog.
     v0.10.0 (B14.22, Sprint 3 amendment): customers (CR5c), actual sale price and needs_minimum (CR8), see the changelog.
+    v1.1.0 (B16.1, Sprint 4 Day 16, additive): branch stock adjustment and reversal requests with approval (`/branch-adjustments/`), actions `adjustments.request` and `adjustments.approve`, `reversal` reason type and movement type, `StockAdjustment.reverses_id`; see the changelog.
     v1.0.0 (B15.10, Sprint 3 Day 15): receipt sharing and public receipt (B15.2), stored report history (B15.3), price change requests (B15.7), dated promotions (B15.8), several pictures (B15.9), `staff_name` on the sale and the receipt snapshot, `image_urls` in the public catalogue; see the changelog.
     v0.11.0 (Sprint 3 Day 14, additive): receipt PDF (B14.13), sales and stock reports with PDF, CSV and XLSX (B14.15, B14.16), see the changelog.
 
@@ -2160,6 +2161,108 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/v1/branch-adjustments/:
+    get:
+      tags: [warehouse]
+      operationId: branchAdjustmentsList
+      summary: List branch stock adjustment and reversal requests
+      description: B16.1 (CR7). SA all branches; BA the own branch; FS the requests they filed. Newest first, optional `status` filter.
+      x-permission: SA; BA own branch; FS own requests (matrix M27 `adjustments.request` or M28 `adjustments.approve`); WA, central 403
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [pending, approved, rejected]}}
+      responses:
+        '200':
+          description: Page of requests.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    properties:
+                      results:
+                        type: array
+                        items: {$ref: '#/components/schemas/BranchAdjustmentRequest'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    post:
+      tags: [warehouse]
+      operationId: branchAdjustmentsCreate
+      summary: File a branch stock adjustment or a reversal for approval
+      description: |
+        B16.1 (CR7). Changes no stock. `reason_type` damage, loss, found or count_correction takes `lines` (same shape as
+        the warehouse adjustment); `reversal` takes `reverses_id` (a branch adjustment) and no lines. A branch adjustment
+        can be reversed once, and a reversal cannot be reversed (409). The branch is the caller's own (BA), the working
+        branch (FS) or `branch_id` (SA).
+      x-permission: SA; BA own branch; FS working branch (matrix M27, action adjustments.request); WA, central 403
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BranchAdjustmentCreate'}
+      responses:
+        '201':
+          description: The pending request.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BranchAdjustmentRequest'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/branch-adjustments/{id}/:
+    get:
+      tags: [warehouse]
+      operationId: branchAdjustmentsRead
+      summary: Read one branch adjustment request
+      description: B16.1. A request outside the caller's scope is 404.
+      x-permission: SA; BA own branch; FS own requests (matrix M27 or M28); WA, central 403
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200':
+          description: The request with its decision, if any.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BranchAdjustmentRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/branch-adjustments/{id}/decision/:
+    post:
+      tags: [warehouse]
+      operationId: branchAdjustmentsDecide
+      summary: Approve or reject a branch adjustment request
+      description: |
+        B16.1. Approve posts the adjustment (or the compensating reversal) atomically through the stock service with
+        ledger and audit rows; stock never goes negative or below what is reserved (409 `insufficient_stock`, the request
+        stays pending). Reject needs a `note`. A Branch Admin cannot decide their own request (403); a Super Admin may,
+        and it is flagged in the audit trail. Deciding twice is 409.
+      x-permission: SA; BA own branch, never their own request (matrix M28, action adjustments.approve); WA, FS, central 403
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BranchAdjustmentDecisionInput'}
+      responses:
+        '200':
+          description: The request with its decision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BranchAdjustmentRequest'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
   /api/v1/stock-adjustments/:
     get:
       tags: [warehouse]
@@ -3062,6 +3165,8 @@ components:
         - notifications.view
         - customers.view
         - customers.edit
+        - adjustments.request
+        - adjustments.approve
     ItemStatus:
       type: string
       description: |
@@ -3471,7 +3576,7 @@ components:
         max_price: {allOf: [{$ref: '#/components/schemas/Money'}], nullable: true, description: 'B14.7: the maximum (list) price at that location; null while the item has no price. Never a minimum.'}
     MovementType:
       type: string
-      enum: [supplier_receipt, opening_balance, dispatch, dispatch_receipt, resolution_return, resolution_loss, resolution_damage, sale, sale_cancellation, dispatch_return, adjustment_damage, adjustment_loss, adjustment_found, adjustment_count]
+      enum: [supplier_receipt, opening_balance, dispatch, dispatch_receipt, resolution_return, resolution_loss, resolution_damage, sale, sale_cancellation, dispatch_return, adjustment_damage, adjustment_loss, adjustment_found, adjustment_count, adjustment_reversal]
     StockMovement:
       type: object
       required: [id, created_at, location_id, location_name, item_id, sku, item_name, bucket, quantity_delta, balance_after, movement_type, source_type, source_ref, actor_login_id, note]
@@ -3603,6 +3708,72 @@ components:
             properties:
               item_id: {type: integer, minimum: 1}
               quantity: {type: integer, minimum: 1}
+    BranchAdjustmentCreate:
+      type: object
+      required: [reason_type, reason]
+      properties:
+        branch_id: {type: integer, minimum: 1, description: 'Super Admin only; others act in their own or working branch.'}
+        reason_type: {type: string, enum: [damage, loss, found, count_correction, reversal]}
+        reason: {type: string, minLength: 1, maxLength: 1000}
+        reverses_id: {type: integer, minimum: 1, description: 'Only with reason_type reversal: the branch adjustment to reverse.'}
+        lines:
+          type: array
+          maxItems: 200
+          description: 'Required (at least one) unless reason_type is reversal. Same shape as StockAdjustmentCreate lines.'
+          items:
+            type: object
+            required: [item_id]
+            properties:
+              item_id: {type: integer, minimum: 1}
+              quantity: {type: integer, minimum: 1}
+              counted_quantity: {type: integer, minimum: 0}
+    BranchAdjustmentDecisionInput:
+      type: object
+      required: [decision]
+      properties:
+        decision: {type: string, enum: [approved, rejected]}
+        note: {type: string, maxLength: 1000, description: Required to reject.}
+    BranchAdjustmentRequest:
+      type: object
+      required: [id, reference, branch_id, branch_name, reason_type, reason, status, reverses_id, reverses_reference, lines, requested_by, requested_role, created_at, decision]
+      properties:
+        id: {type: integer}
+        reference: {type: string, pattern: '^ADQ-\d{6,}$', example: ADQ-000001}
+        branch_id: {type: integer}
+        branch_name: {type: string}
+        reason_type: {type: string, enum: [damage, loss, found, count_correction, reversal]}
+        reason: {type: string}
+        status: {type: string, enum: [pending, approved, rejected]}
+        reverses_id: {type: integer, nullable: true}
+        reverses_reference: {type: string, nullable: true}
+        lines:
+          type: array
+          items:
+            type: object
+            required: [id, item_id, sku, item_name, quantity, counted_quantity]
+            properties:
+              id: {type: integer}
+              item_id: {type: integer}
+              sku: {type: string}
+              item_name: {type: string}
+              quantity: {type: integer, nullable: true}
+              counted_quantity: {type: integer, nullable: true}
+        requested_by: {$ref: '#/components/schemas/LoginId'}
+        requested_role: {type: string}
+        created_at: {type: string, format: date-time}
+        decision:
+          nullable: true
+          type: object
+          required: [decision, note, decided_by, decided_role, decided_at, is_self_approval, adjustment_id, adjustment_reference]
+          properties:
+            decision: {type: string, enum: [approved, rejected]}
+            note: {type: string}
+            decided_by: {$ref: '#/components/schemas/LoginId'}
+            decided_role: {type: string}
+            decided_at: {type: string, format: date-time}
+            is_self_approval: {type: boolean}
+            adjustment_id: {type: integer, nullable: true}
+            adjustment_reference: {type: string, nullable: true}
     StockAdjustmentCreate:
       type: object
       required: [reason_type, reason, lines]
@@ -3624,13 +3795,14 @@ components:
               counted_quantity: {type: integer, minimum: 0}
     StockAdjustment:
       type: object
-      required: [id, reference, location_id, reason_type, reason, lines, created_by, created_at]
+      required: [id, reference, location_id, reason_type, reason, reverses_id, lines, created_by, created_at]
       properties:
         id: {type: integer}
         reference: {type: string, pattern: '^ADJ-\d{6,}$', example: ADJ-000001}
         location_id: {type: integer}
-        reason_type: {type: string, enum: [damage, loss, found, count_correction]}
+        reason_type: {type: string, enum: [damage, loss, found, count_correction, reversal], description: '`reversal` only on branch adjustments posted by an approved reversal request (B16.1).'}
         reason: {type: string}
+        reverses_id: {type: integer, nullable: true, description: 'B16.1: the adjustment this one reverses; null otherwise.'}
         lines:
           type: array
           items:

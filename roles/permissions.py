@@ -60,6 +60,8 @@ ACTIONS = [
     "notifications.view",  # B12.10: read and mark read one's own notifications (every role)
     "customers.view",  # M25 (B13.18): SA, WA all customers; BA, FS only customers of the own branch's sales
     "customers.edit",  # M26 (B13.18): SA, WA
+    "adjustments.request",  # M27 (B16.1): file a branch stock adjustment or reversal (SA, BA own branch, FS)
+    "adjustments.approve",  # M28 (B16.1): decide one (SA; BA own branch, never their own request)
 ]
 
 _EVERYONE = {
@@ -135,6 +137,8 @@ ROLE_ACTIONS: dict[str, frozenset[str]] = {
             "price_requests.submit",
             "price_requests.view",
             "customers.view",  # M25: customers of the own branch's sales only
+            "adjustments.request",  # M27: own branch
+            "adjustments.approve",  # M28: own branch, not their own request
         }  # own branch (OQ-5)
     ),
     # M6: Front Staff have no warehouse or dispatch reads. M11: they cannot approve receipts.
@@ -146,6 +150,7 @@ ROLE_ACTIONS: dict[str, frozenset[str]] = {
             "sales.record",
             "receipts.download",
             "customers.view",
+            "adjustments.request",  # M27: the working branch (OQ-78)
         }
     ),
 }

@@ -8,7 +8,7 @@ Legend: Y = allowed. N = not allowed. SA = Super Admin, WA = Warehouse Admin, BA
 
 ## A. Final matrix (CR2)
 
-Rows are labelled M1 to M26 so they do not clash with the numbered rows of section B, which the published contract (0.9.0) still references in its `x-permission` text. When contract 0.10.0 is published (B14.2) its operations point to the M rows and section B is retired. The CW column is the default for the Super-Admin-level role over all warehouses (D10); it is not a CR2 column and awaits confirmation (see "Questions for the owner" below). The Code column is the action code in `/auth/me/` `permissions`; a scope word in a cell (all, own branch) is applied by the endpoint in its query, not by a second action.
+Rows are labelled M1 to M28 so they do not clash with the numbered rows of section B, which the published contract (0.9.0) still references in its `x-permission` text. When contract 0.10.0 is published (B14.2) its operations point to the M rows and section B is retired. The CW column is the default for the Super-Admin-level role over all warehouses (D10); it is not a CR2 column and awaits confirmation (see "Questions for the owner" below). The Code column is the action code in `/auth/me/` `permissions`; a scope word in a cell (all, own branch) is applied by the endpoint in its query, not by a second action.
 
 | # | Action | SA | WA | BA | FS | CW | Code | Status |
 |---|---|---|---|---|---|---|---|---|
@@ -38,6 +38,8 @@ Rows are labelled M1 to M26 so they do not clash with the numbered rows of secti
 | M24 | Select a branch after login | optional context only | N | N | Y | N | `working_branch.select` | Encoded |
 | M25 | View customers and their sales history | all | all | customers with a sale at the own branch | customers with a sale at the own working branch | N | `customers.view` | Encoded (B13.18). Endpoints B14.18, B14.19. Out-of-scope customer is 404 |
 | M26 | Edit a customer's name and email | Y | Y | N | N | N | `customers.edit` | Encoded (B13.18). The phone number is the identity and is never edited. Owner default 2026-12-01 |
+| M27 | File a branch stock adjustment (damage, loss, found, count) or a reversal of one, for approval | Y | N | own branch | own working branch | N | `adjustments.request` | Encoded (B16.1). Changes no stock until approved. **Proposed, owner to confirm (OQ-78): who may request** |
+| M28 | Approve or reject a branch adjustment or reversal request (reason required to reject) | Y (own request flagged in audit) | N | own branch only, never their own request | N | N | `adjustments.approve` | Encoded (B16.1). Approval posts the adjustment through the stock service; M23 applies. Out-of-scope request is 404 |
 
 Notification rule (B12.10): every role reads and marks read its own notifications (`notifications.view`); a notification never grants a permission.
 

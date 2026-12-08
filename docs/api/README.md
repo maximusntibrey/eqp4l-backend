@@ -1,6 +1,6 @@
 # API contract
 
-`openapi.yaml` is the published contract (OpenAPI 3.0.3, version 1.0.0), written first for the frontend (`tasks.md` B1.3, workspace root).
+`openapi.yaml` is the published contract (OpenAPI 3.0.3, version 1.1.0), written first for the frontend (`tasks.md` B1.3, workspace root).
 
 - This file is the published contract. From B2 onward the drf-spectacular generated schema must match it; the diff is checked in B5.6.
 - Changes after publication need owner approval (SKILLS "API Development Standards"). Breaking changes only at a sprint boundary.
@@ -27,7 +27,7 @@ Planning view, not part of the published contract. **BUILT** = the operation exi
 | Attribute fields `unit`, `help_text`, `is_searchable`, `show_in_list`, type `date`, generated key | BUILT (B12.3; additive, awaiting owner confirmation before the frontend sync, `tasks.md` OQ-47) | Same as above |
 | Option removal in use returns 409 with a count | PLANNED (B13.5) | SA, WA |
 | Empty-state hint: `catalog` {has_active_category, can_create_categories} in `GET /auth/me/` and the login answer | BUILT (B12.5, additive, OQ-47) | Any logged-in user |
-| `GET /item-categories/` (deprecated), `GET /item-field-definitions/` (now derived from attributes, B11.3), `Brand` endpoints, `Item.key_specs` | BUILT, to be removed | Removal at a sprint boundary (B11.3, B13.4, B14.3) |
+| `GET /item-categories/` (deprecated), `GET /item-field-definitions/` (now derived from attributes, B11.3), `Brand` endpoints, `Item.key_specs` | `/item-field-definitions/`, `/item-categories/` and `key_specs` REMOVED (B13.4, verified again B16.2); Brand endpoints remain | Removal at a sprint boundary (B11.3, B13.4, B14.3) |
 
 ### Items and the catalogue (CR1)
 
@@ -121,6 +121,10 @@ Planning view, not part of the published contract. **BUILT** = the operation exi
 `/auth/csrf/`, `/auth/login/`, `/auth/logout/`, `/auth/me/`, `/auth/password/`, `/working-branch/`, the `/users/` family, the `/branches/` family, `/dashboard/`, `/health/` (BUILT). `/auth/me/` carries the menu and permissions per role; `central_warehouse` is the extra read-only role flagged in D10.
 
 ## Changelog
+
+### 1.1.0 (B16.1, Sprint 4 Day 16; additive only)
+
+New operations: `GET/POST /branch-adjustments/`, `GET /branch-adjustments/{id}/`, `POST /branch-adjustments/{id}/decision/` (`branchAdjustmentsList`, `Create`, `Read`, `Decide`): a branch stock adjustment or reversal is filed, then approved or rejected; approval posts it through the stock service. New schemas `BranchAdjustmentCreate`, `BranchAdjustmentDecisionInput`, `BranchAdjustmentRequest`. `ActionPermission` gains `adjustments.request` (M27) and `adjustments.approve` (M28), appended at the end. Responses only: `StockAdjustment.reason_type` gains `reversal`, `StockAdjustment` gains `reverses_id` (nullable, required in responses), `MovementType` gains `adjustment_reversal`. `POST /stock-adjustments/` is unchanged (it still refuses `reversal`). B16.2/B16.3: no contract entry changes (`/item-field-definitions/` was already gone from the contract in B13.4; `/admin/` was never in it). The frontend syncs its own copy deliberately (F18.1). Notes for that sync: strict clients must accept the new enum values (`reversal`, `adjustment_reversal`) and the required nullable `reverses_id`; on `POST /branch-adjustments/`, `branch_id` is read only for Super Admin and ignored for other roles; a reversal id outside the caller's branch answers the same 400 as a missing id.
 
 ### 1.0.0 (B15.10, Sprint 3 Day 15; additive; the Sprint 3 publication)
 

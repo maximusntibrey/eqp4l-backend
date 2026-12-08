@@ -19,7 +19,7 @@ from config.errors import ApiError
 from inventory.models import Item, ItemCost, ItemStatus, StockBalance
 from roles.permissions import require_action, require_location
 from roles.services import active_role
-from stock_ledger.models import Bucket, MovementType, SourceType
+from stock_ledger.models import Bucket, MovementType, SourceType, StockMovement
 from stock_ledger.services import StockChange, post_stock_changes
 from warehouse.models import (
     AdjustmentReason,
@@ -164,6 +164,7 @@ _ADJUSTMENT_TYPE: dict[str, str] = {
     AdjustmentReason.LOSS: MovementType.ADJUSTMENT_LOSS,
     AdjustmentReason.FOUND: MovementType.ADJUSTMENT_FOUND,
     AdjustmentReason.COUNT_CORRECTION: MovementType.ADJUSTMENT_COUNT,
+    AdjustmentReason.REVERSAL: MovementType.ADJUSTMENT_REVERSAL,
 }
 REASON_MAX = 1000
 
@@ -179,7 +180,9 @@ def _adjustment_deltas(
         reserved = balance.reserved if balance else 0
         field = f"lines[{i}].quantity"
         counted: int | None = None
-        if reason_type == AdjustmentReason.COUNT_CORRECTION:
+        if reason_type == AdjustmentReason.REVERSAL:  # B16.1: the exact opposite of the original line
+            delta = int(line["delta"])
+        elif reason_type == AdjustmentReason.COUNT_CORRECTION:
             if line.get("counted_quantity") is None:
                 raise ApiError(
                     400, "validation_error", "Enter the counted quantity.", f"lines[{i}].counted_quantity"
@@ -232,15 +235,50 @@ def adjust_stock(
             raise ApiError(
                 400, "validation_error", "Choose an item that has been used.", f"lines[{i}].item_id"
             )
+    return post_adjustment(
+        request,
+        actor,
+        warehouse,
+        reason_type,
+        reason,
+        lines,
+        items,
+        operation_id,
+        audit_action="stock_adjusted",
+    )
+
+
+def post_adjustment(
+    request: HttpRequest,
+    actor: User,
+    location: Location,
+    reason_type: str,
+    reason: str,
+    lines: list[dict[str, Any]],
+    items: dict[int, Item],
+    operation_id: uuid.UUID,
+    *,
+    audit_action: str,
+    reverses: StockAdjustment | None = None,
+    extra_audit: dict[str, Any] | None = None,
+) -> StockAdjustment:
+    """The one place an adjustment is posted (warehouse direct, or a branch request once approved).
+
+    Must run inside the caller's transaction or opens its own: balances locked in item order, the adjustment
+    and its lines written, the ledger rows posted through the stock service and one audit event, together.
+    `reverses` links the compensating adjustment and each of its ledger rows to the original.
+    """
     role = active_role(actor) or ""
+    seen = {line["item_id"] for line in lines}
+    originals: dict[int, int] = {}
     with transaction.atomic():
         StockBalance.objects.bulk_create(
-            [StockBalance(location=warehouse, item_id=pk) for pk in sorted(seen)], ignore_conflicts=True
+            [StockBalance(location=location, item_id=pk) for pk in sorted(seen)], ignore_conflicts=True
         )
         locked = {
             b.item_id: b
             for b in StockBalance.objects.select_for_update()
-            .filter(location=warehouse, item_id__in=seen)
+            .filter(location=location, item_id__in=seen)
             .order_by("item_id")
         }
         planned = _adjustment_deltas(reason_type, lines, locked)
@@ -250,12 +288,13 @@ def adjust_stock(
         adjustment = StockAdjustment.objects.create(
             id=new_id,
             reference=f"ADJ-{new_id:06d}",
-            location=warehouse,
+            location=location,
             reason_type=reason_type,
             reason=reason,
             created_by=actor,
             created_role=role,
             operation_id=operation_id,
+            reverses=reverses,
         )
         rows = StockAdjustmentLine.objects.bulk_create(
             [
@@ -269,10 +308,18 @@ def adjust_stock(
                 for line, delta, counted in planned
             ]
         )
+        if reverses is not None:  # each compensating ledger row points at the row it compensates
+            originals = dict(
+                StockMovement.objects.filter(
+                    source_type=SourceType.STOCK_ADJUSTMENT,
+                    source_id=reverses.pk,
+                    bucket=Bucket.ON_HAND,
+                ).values_list("item_id", "pk")
+            )
         post_stock_changes(
             [
                 StockChange(
-                    location=warehouse,
+                    location=location,
                     item=row.item,
                     bucket=Bucket.ON_HAND,
                     delta=row.quantity_delta,
@@ -281,21 +328,22 @@ def adjust_stock(
                     source_id=adjustment.pk,
                     source_line_id=row.pk,
                     source_ref=adjustment.reference,
+                    reverses_movement_id=originals.get(row.item_id),
                 )
                 for row in rows
             ],
             actor=actor,
             actor_role=role,
-            actor_location=warehouse,
+            actor_location=location,
             operation_id=operation_id,
             note=reason,
         )
         record_event(
-            "stock_adjusted",
+            audit_action,
             request=request,
             actor=actor,
             actor_role=role,
-            location=warehouse,
+            location=location,
             target_type="stock_adjustment",
             target_ref=adjustment.reference,
             after={
@@ -303,6 +351,8 @@ def adjust_stock(
                 "reason": reason,
                 "lines": len(rows),
                 "net_change": sum(r.quantity_delta for r in rows),
+                **({"reverses": reverses.reference} if reverses else {}),
+                **(extra_audit or {}),
             },
             operation_id=operation_id,
         )
