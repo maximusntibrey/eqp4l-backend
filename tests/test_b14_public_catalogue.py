@@ -99,6 +99,8 @@ def test_shows_the_maximum_only_and_never_the_minimum_cost_or_quantity(
         "image_urls",
         "max_price",
         "in_stock",
+        "availability",  # BST1.2
+        "featured",  # BST1.2
     }
     assert row["max_price"] == "1000.00"
 

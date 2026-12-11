@@ -1,0 +1,152 @@
+"""Online store backend models (BST1.2, CR17). New tables only: the publish flag stays `Item.show_on_website`.
+
+`ItemOnline` holds the online-only fields of an item (SEO text, featured flag, who published and when).
+`ApiKey` is a key for the storefront's server: only its SHA-256 hash is stored, so a database copy can never
+reveal a working key. The key itself is shown once, at creation.
+"""
+
+from datetime import datetime
+
+from django.conf import settings
+from django.db import models
+from django.utils import timezone
+
+from config.append_only import AppendOnlyModel
+from config.dbutils import choice_check
+
+USER = settings.AUTH_USER_MODEL
+
+
+class ItemOnline(models.Model):
+    item = models.OneToOneField("inventory.Item", on_delete=models.CASCADE, related_name="online")
+    seo_title = models.CharField(max_length=70, blank=True, default="")
+    seo_description = models.CharField(max_length=160, blank=True, default="")
+    featured = models.BooleanField(default=False)
+    published_at = models.DateTimeField(null=True, blank=True)
+    published_by = models.ForeignKey(USER, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class ApiKey(models.Model):
+    name = models.CharField(max_length=80)
+    prefix = models.CharField(
+        max_length=16
+    )  # the first characters, shown in lists so a key can be recognised
+    key_hash = models.CharField(max_length=64, unique=True)  # SHA-256 hex of the whole key
+    rate_limit = models.CharField(max_length=20, blank=True, default="")  # "600/min"; empty = the default
+    created_by = models.ForeignKey(USER, on_delete=models.PROTECT, related_name="+")
+    created_at = models.DateTimeField(default=timezone.now)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revoked_by = models.ForeignKey(USER, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+
+
+# ---- store CMS (BST5.1) ----
+
+
+class CmsKind(models.TextChoices):
+    BANNER = "banner"
+    SLIDE = "slide"
+    PROMO = "promo"
+    ANNOUNCEMENT = "announcement"
+    COLLECTION = "collection"
+    PAGE = "page"
+
+
+class CmsStatus(models.TextChoices):
+    DRAFT = "draft"
+    PUBLISHED = "published"
+
+
+class CmsBlock(models.Model):
+    kind = models.CharField(max_length=14, choices=CmsKind.choices)
+    slug = models.CharField(max_length=60, blank=True, default="")  # pages and collections
+    title = models.CharField(max_length=200, blank=True, default="")
+    subtitle = models.CharField(max_length=300, blank=True, default="")
+    body = models.TextField(blank=True, default="")  # plain text: the storefront escapes it
+    link_url = models.CharField(max_length=300, blank=True, default="")
+    button_label = models.CharField(max_length=60, blank=True, default="")
+    image = models.CharField(max_length=255, blank=True, default="")
+    alt_text = models.CharField(max_length=200, blank=True, default="")
+    seo_title = models.CharField(max_length=70, blank=True, default="")
+    seo_description = models.CharField(max_length=160, blank=True, default="")
+    position = models.IntegerField(default=0)
+    status = models.CharField(max_length=10, choices=CmsStatus.choices, default=CmsStatus.DRAFT)
+    starts_at = models.DateTimeField(null=True, blank=True)
+    ends_at = models.DateTimeField(null=True, blank=True)
+    version = models.PositiveIntegerField(default=1)  # the content revision; also the optimistic check
+    preview_hash = models.CharField(max_length=64, blank=True, default="")
+    preview_expires_at = models.DateTimeField(null=True, blank=True)
+    created_by = models.ForeignKey(USER, on_delete=models.PROTECT, related_name="+")
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_by = models.ForeignKey(USER, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["kind", "position", "id"]
+        constraints = [
+            choice_check("kind", CmsKind, "cms_blocks_kind_valid"),
+            choice_check("status", CmsStatus, "cms_blocks_status_valid"),
+            models.UniqueConstraint(
+                fields=["kind", "slug"], condition=~models.Q(slug=""), name="cms_blocks_unique_slug_per_kind"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(image="") | models.Q(alt_text__gt=""), name="cms_blocks_image_needs_alt"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(starts_at__isnull=True)
+                | models.Q(ends_at__isnull=True)
+                | models.Q(ends_at__gt=models.F("starts_at")),
+                name="cms_blocks_window_order",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(kind__in=["page", "collection"]) | models.Q(slug__gt=""),
+                name="cms_blocks_slug_for_pages",
+            ),
+            models.CheckConstraint(condition=models.Q(version__gte=1), name="cms_blocks_version_positive"),
+        ]
+        indexes = [models.Index(fields=["kind", "status"], name="cms_blocks_kind_status")]
+
+    def __str__(self) -> str:
+        return f"{self.kind}:{self.slug or self.pk}"
+
+    def live_state(self, now: datetime | None = None) -> str:
+        """draft, scheduled (published, not started), live, or expired (published, window over)."""
+        now = now or timezone.now()
+        if self.status != CmsStatus.PUBLISHED:
+            return "draft"
+        if self.starts_at is not None and self.starts_at > now:
+            return "scheduled"
+        if self.ends_at is not None and self.ends_at <= now:
+            return "expired"
+        return "live"
+
+
+class CmsBlockItem(models.Model):
+    """An item shown in a collection, in order."""
+
+    block = models.ForeignKey(CmsBlock, on_delete=models.CASCADE, related_name="items")
+    item = models.ForeignKey("inventory.Item", on_delete=models.PROTECT, related_name="+")
+    position = models.IntegerField(default=0)
+
+    class Meta:
+        ordering = ["position", "id"]
+        constraints = [models.UniqueConstraint(fields=["block", "item"], name="cms_block_items_unique")]
+
+
+class CmsRevision(AppendOnlyModel):
+    """One saved version of a block's content: what rollback restores. Never edited or deleted."""
+
+    block = models.ForeignKey(CmsBlock, on_delete=models.PROTECT, related_name="revisions")
+    version = models.PositiveIntegerField()
+    snapshot = models.JSONField()
+    reason = models.CharField(max_length=200, blank=True, default="")
+    actor = models.ForeignKey(USER, on_delete=models.PROTECT, related_name="+")
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["version"]
+        constraints = [models.UniqueConstraint(fields=["block", "version"], name="cms_revisions_unique")]
+
+    def __str__(self) -> str:
+        return f"{self.block_id} v{self.version}"

@@ -47,6 +47,31 @@ NOT_INVENTORY = {
     ("POST", "/api/v1/notifications/read-all/"),
     ("GET", "/health/"),
     ("GET", "/api/v1/public/items/"),
+    ("GET", "/api/v1/public/items/{id}/"),
+    ("GET", "/api/v1/public/categories/"),
+    ("GET", "/api/v1/public/branches/"),
+    # BST1.2: the Website Admin's own work
+    ("GET", "/api/v1/online-items/"),
+    ("GET", "/api/v1/online-items/{id}/"),
+    ("PATCH", "/api/v1/online-items/{id}/"),
+    ("GET", "/api/v1/cms/blocks/"),
+    ("POST", "/api/v1/cms/blocks/"),
+    ("GET", "/api/v1/cms/blocks/{id}/"),
+    ("PATCH", "/api/v1/cms/blocks/{id}/"),
+    ("POST", "/api/v1/cms/blocks/{id}/publish/"),
+    ("POST", "/api/v1/cms/blocks/{id}/unpublish/"),
+    ("POST", "/api/v1/cms/blocks/{id}/image/"),
+    ("PATCH", "/api/v1/cms/blocks/{id}/image/"),
+    ("DELETE", "/api/v1/cms/blocks/{id}/image/"),
+    ("POST", "/api/v1/cms/blocks/{id}/rollback/"),
+    ("POST", "/api/v1/cms/blocks/{id}/preview-link/"),
+    ("GET", "/api/v1/cms/blocks/{id}/revisions/"),
+    ("GET", "/api/v1/public/content/"),
+    ("GET", "/api/v1/public/pages/{slug}/"),
+    ("GET", "/api/v1/public/preview/{token}/"),
+    ("GET", "/api/v1/api-keys/"),
+    ("POST", "/api/v1/api-keys/"),
+    ("POST", "/api/v1/api-keys/{id}/revoke/"),
     ("GET", "/api/v1/public/receipts/{token}/"),
     ("GET", "/api/v1/public/receipts/{token}/pdf/"),
 }
@@ -81,7 +106,9 @@ def test_a_website_admin_is_a_user_with_that_one_role(wsa: User) -> None:
 
 def test_the_shop_actions_are_listed_in_order_after_the_inventory_actions() -> None:
     assert [a for a in ACTIONS if a.startswith("shop.")] == SHOP_ACTIONS
-    assert ACTIONS[-len(SHOP_ACTIONS) :] == SHOP_ACTIONS and len(ACTIONS) == len(set(ACTIONS)) == 47
+    start = ACTIONS.index(SHOP_ACTIONS[0])
+    assert ACTIONS[start : start + len(SHOP_ACTIONS)] == SHOP_ACTIONS
+    assert len(ACTIONS) == len(set(ACTIONS)) == 52  # 47 plus the five services actions (BSV1.1)
 
 
 def test_website_admin_holds_exactly_the_shop_actions_but_fulfil_and_its_notifications(wsa: User) -> None:
@@ -228,8 +255,10 @@ def test_the_contract_lists_the_role_and_the_actions_additively() -> None:
     )
     schemas = spec["components"]["schemas"]
     assert schemas["RoleCode"]["enum"][-1] == WSA
-    assert schemas["ActionPermission"]["enum"][-len(SHOP_ACTIONS) :] == SHOP_ACTIONS
-    assert spec["info"]["version"] == "1.4.0"
+    enum = schemas["ActionPermission"]["enum"]
+    start = enum.index(SHOP_ACTIONS[0])
+    assert enum[start : start + len(SHOP_ACTIONS)] == SHOP_ACTIONS
+    assert tuple(int(n) for n in spec["info"]["version"].split(".")) >= (1, 4, 0)  # additive: only grows
 
 
 def test_the_permission_table_documents_section_c() -> None:
