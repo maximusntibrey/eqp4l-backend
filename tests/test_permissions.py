@@ -77,18 +77,24 @@ EXPECTED: dict[str, set[str]] = {
     "shop.orders.fulfil": {SA, BA, FS},  # S5 (own branch)
     "shop.reports.view": {SA},  # S6
     "shop.settings.manage": {SA},  # S7
+    # CR16 (BSV1.1, PERMISSION_TABLE section D): tests/test_bsv1_1_services_foundation.py checks the cells
+    "services.view": {SA, WA, BA, FS},  # V1 (BA and FS: own branch)
+    "services.manage": {SA, WA, BA, FS},  # V2
+    "services.assign": {SA, WA, BA},  # V3
+    "services.catalog.manage": {SA, WA},  # V4
+    "services.settings.manage": {SA},  # V5
 }
 MENUS = {
     FS: ["Sell", "Find", "Stock", "Receive", "Sales"],
     BA: ["Home", "Sell", "Find", "Stock", "Receive"],
     WA: ["Home", "Items", "Receive stock", "Dispatch", "Find"],
     CW: ["Stock", "Receipts", "Dispatch", "Find"],
-    SA: ["Home", "Items", "Warehouse", "Branches", "Users"],
+    SA: ["Home", "Items", "Warehouse", "Branches and warehouses", "Users"],
 }
 
 
 def test_expected_matrix_covers_every_action() -> None:
-    assert set(EXPECTED) == set(ACTIONS) and len(ACTIONS) == 47
+    assert set(EXPECTED) == set(ACTIONS) and len(ACTIONS) == 52
 
 
 def test_effective_actions_match_the_permission_table_for_every_role(users: dict[str, Any]) -> None:

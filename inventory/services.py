@@ -21,7 +21,12 @@ from rest_framework.exceptions import ValidationError
 from accounts.models import LoginIdSequence, User
 from audit.services import record_event
 from config.errors import ApiError
-from inventory.category_services import derive_item_name, missing_required, validate_attribute_values
+from inventory.category_services import (
+    ensure_locked_attributes,
+    missing_required,
+    require_locked_values,
+    validate_attribute_values,
+)
 from inventory.item_search import apply_attribute_filters, text_search
 from inventory.models import Category, Item, ItemImage, ItemPrice, ItemStatus
 from inventory.pricing import audit_base_range_change, resolve_base_range, save_base_range
@@ -32,7 +37,7 @@ from stock_ledger.models import StockMovement
 from transfers.models import DispatchLine
 from warehouse.models import GoodsReceiptLine
 
-REQUIRED_ON_CREATE = ("category_id",)  # B13.21: no name; the brand is an ordinary attribute (B14.3)
+REQUIRED_ON_CREATE = ("category_id",)  # B18.1: the name and brand are required attributes, checked in _clean
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 IMAGE_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
 
@@ -130,9 +135,15 @@ def _clean(data: dict[str, Any], item: Item | None) -> dict[str, Any]:
     if "dynamic_attributes" in data or item is None or category != item.category:
         # a category change drops the old values: they belong to another schema
         same = item is not None and category == item.category
+        ensure_locked_attributes(
+            category
+        )  # B18.1: a category made before CR18 gets Name and Brand on first use
         changes["dynamic_attributes"] = validate_attribute_values(
             category, data.get("dynamic_attributes", {}), item.dynamic_attributes if same and item else None
         )
+        require_locked_values(
+            category, changes["dynamic_attributes"]
+        )  # Name and Brand are typed, never blank
     if "sku" in changes:
         sku = changes["sku"].strip()
         clash = Item.objects.filter(sku__iexact=sku)
@@ -192,7 +203,7 @@ def create_item(request: HttpRequest, actor: User, data: dict[str, Any]) -> tupl
         with transaction.atomic():
             fields = _clean(data, None)
             fields["sku"] = fields.get("sku") or _next_sku()
-            fields["name"] = derive_item_name(fields["category"], fields["dynamic_attributes"], fields["sku"])
+            fields["name"] = fields["dynamic_attributes"]["name"]  # B18.1: the typed Name is the item name
             item = Item.objects.create(status=ItemStatus.DRAFT, created_by=actor, updated_by=actor, **fields)
             save_base_range(item, resolve_base_range(data, None), actor)
             _audit(request, actor, "item_created", item, after=snapshot(item))
@@ -225,11 +236,8 @@ def update_item(
             fields = _clean(data, item)
             if fields.get("sku", item.sku) != item.sku and item_in_use(item):
                 raise ApiError(400, "validation_error", "The SKU cannot change once the item is used.", "sku")
-            fields["name"] = derive_item_name(
-                fields.get("category", item.category),
-                fields.get("dynamic_attributes", item.dynamic_attributes),
-                fields.get("sku", item.sku),
-            )
+            if "dynamic_attributes" in fields:  # B18.1: the typed Name is the item name
+                fields["name"] = fields["dynamic_attributes"]["name"]
             for name, value in fields.items():
                 setattr(item, name, value)
             item.updated_by = actor

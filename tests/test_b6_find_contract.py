@@ -55,7 +55,11 @@ def test_every_role_can_search_and_look_up_other_branches(
         found = client.get("/api/v1/items/", {"q": term})
         assert found.status_code == 200 and [i["sku"] for i in found.json()["results"]] == ["SKU-L"], term
     rows = client.get(f"/api/v1/items/{laptop.pk}/branch-availability/").json()
-    assert all(set(r) == {"branch_id", "branch_name", "kind", "quantity", "max_price"} for r in rows)
+    assert all(
+        set(r)
+        == {"branch_id", "branch_name", "location_id", "location_name", "kind", "quantity", "max_price"}
+        for r in rows
+    )
     by_name = {r["branch_name"]: r["quantity"] for r in rows}
     assert by_name["Branch B"] == 7
     # 0.8.0: SA also sees warehouses; WA never their own; BA and FS branches only

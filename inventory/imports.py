@@ -26,6 +26,7 @@ from audit.services import record_event
 from branches.models import Location, LocationKind
 from config.errors import ApiError, flatten
 from inventory import services
+from inventory.category_services import LOCKED_KEYS, ensure_locked_attributes
 from inventory.models import (
     Attribute,
     AttributeDataType,
@@ -51,12 +52,12 @@ ITEM_COLUMNS = ["category"]
 REQUIRED_COLUMNS = ["opening_quantity", "unit_cost"]
 OPTIONAL_COLUMNS = ["sku", "min_price", "max_price", "reorder_level", "bin_label"]
 # B14.10: no hard-coded item columns. Any other column is the internal key of an attribute of the row's
-# category (a brand is one, B14.3). The old `name` (made by the system, B13.21), `brand` (an attribute
-# now) and `selling_price` (min_price and max_price) columns are dropped and refused with a hint.
+# category. `name` and `brand` are the built-in locked attributes of every category again (B18.1, CR18), so
+# they are columns like any attribute key and are needed for a new item. The old `selling_price` column
+# (min_price and max_price now) is dropped and refused with a hint.
 BASE_COLUMNS = ITEM_COLUMNS + REQUIRED_COLUMNS + OPTIONAL_COLUMNS
+LOCKED_COLUMNS = list(LOCKED_KEYS)
 LEGACY_HINTS = {
-    "brand": "brand is an attribute of the category now: add it to the category, then use its key",
-    "name": "name is made from the category and its attributes",
     "selling_price": "selling_price is now min_price and max_price",
 }
 MAX_LENGTH = {"sku": 40, "bin_label": 40}
@@ -100,14 +101,14 @@ def _parse_file(
     repeated = sorted({h for h in header if header.count(h) > 1})
     if repeated:
         raise ApiError(400, "validation_error", f"Repeated columns: {', '.join(repeated)}.", "file")
-    attribute_keys = set(Attribute.objects.values_list("internal_key", flat=True))
+    attribute_keys = set(Attribute.objects.values_list("internal_key", flat=True)) | set(LOCKED_KEYS)
     unknown = [h for h in header if h not in BASE_COLUMNS and h not in attribute_keys]
     legacy = [LEGACY_HINTS[h] for h in unknown if h in LEGACY_HINTS]
     missing = [h for h in REQUIRED_COLUMNS if h not in header]
     ignored = [f"{h} ({LEGACY_HINTS[h]})" if h in LEGACY_HINTS else h for h in unknown]
     fill: list[str] = []
     if lenient:
-        fill = [c for c in ITEM_COLUMNS + REQUIRED_COLUMNS if c not in header]
+        fill = [c for c in ITEM_COLUMNS + REQUIRED_COLUMNS + LOCKED_COLUMNS if c not in header]
     elif unknown or missing:
         problem = (
             (f"Unknown columns: {', '.join(unknown)}. " if unknown else "")
@@ -195,6 +196,7 @@ def _lookup(row: dict[str, str]) -> dict[str, Any]:
     category = Category.objects.filter(name__iexact=row["category"]).first()
     if category is None:
         raise ApiError(400, "validation_error", "Unknown category.", "category")
+    ensure_locked_attributes(category)  # B18.1: a category made before CR18 gets Name and Brand on first use
     attributes = _attribute_values(category, row)
     data: dict[str, Any] = {
         "category_id": category.pk,

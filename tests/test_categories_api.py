@@ -120,7 +120,7 @@ def test_sa_and_wa_create_update_and_deactivate_a_category(users: dict[str, Any]
     assert created.status_code == 201, created.content
     data = created.json()
     assert data["name"] == "Tablet" and data["is_active"] is True and data["display_order"] == 1
-    assert data["attributes"] == []
+    assert [a["internal_key"] for a in data["attributes"]] == ["name", "brand"]  # B18.1: built in
     url = f"{CATS}{data['id']}/"
     renamed = call(client, "PATCH", url, {"name": "Tablets"})
     assert renamed.status_code == 200 and renamed.json()["name"] == "Tablets"
@@ -344,7 +344,12 @@ def schema(category: Category) -> None:
     add(category, "ports", "multiselect", options=["USB-A", "USB-C", "HDMI"])
 
 
+NB = {"name": "Test item", "brand": "Acme"}  # B18.1: every item carries a Name and a Brand
+
+
 def create_item(client: Any, attributes: Any, **over: Any) -> Any:
+    if isinstance(attributes, dict):
+        attributes = {**NB, **attributes}
     return call(client, "POST", ITEMS, body(dynamic_attributes=attributes, **over))
 
 
@@ -362,7 +367,7 @@ def test_valid_values_are_stored_and_returned(users: dict[str, Any], laptop: Cat
     response = create_item(client_as(users[role]), values)
     assert response.status_code == 201, response.content
     stored = response.json()["dynamic_attributes"]
-    assert stored == {**values, "label": "Office", "weight": "1.85"}
+    assert stored == {**NB, **values, "label": "Office", "weight": "1.85"}
     assert Item.objects.get(pk=response.json()["id"]).dynamic_attributes == stored
     assert (
         client_as(users["fs"]).get(f"{ITEMS}{response.json()['id']}/").json()["dynamic_attributes"] == stored
@@ -407,7 +412,7 @@ def test_attributes_must_be_an_object_and_empty_values_are_dropped(
     sa = client_as(users["sa"])
     assert create_item(sa, ["label"]).status_code == 400
     ok = create_item(sa, {"label": "", "cores": None, "ports": [], "backlit": True})
-    assert ok.status_code == 201 and ok.json()["dynamic_attributes"] == {"backlit": True}
+    assert ok.status_code == 201 and ok.json()["dynamic_attributes"] == {**NB, "backlit": True}
 
 
 def test_a_deactivated_attribute_cannot_be_set_but_its_stored_value_survives(
@@ -420,11 +425,12 @@ def test_a_deactivated_attribute_cannot_be_set_but_its_stored_value_survives(
     url = f"{ITEMS}{item['id']}/"
     assert call(sa, "PATCH", url, {"dynamic_attributes": {"label": "New"}}).status_code == 400
     assert create_item(sa, {"label": "Fresh"}).status_code == 400
-    kept = call(sa, "PATCH", url, {"dynamic_attributes": {"label": "Old", "cores": 6}})
-    assert kept.status_code == 200 and kept.json()["dynamic_attributes"] == {"label": "Old", "cores": 6}
+    kept = call(sa, "PATCH", url, {"dynamic_attributes": {**NB, "label": "Old", "cores": 6}})
+    assert kept.status_code == 200 and kept.json()["dynamic_attributes"] == {**NB, "label": "Old", "cores": 6}
     assert call(sa, "PATCH", url, {"min_price": "1.00", "max_price": "2.00"}).json()[
         "dynamic_attributes"
     ] == {
+        **NB,
         "label": "Old",
         "cores": 6,
     }
@@ -434,9 +440,9 @@ def test_inactive_category_cannot_be_chosen_for_a_new_item_but_existing_items_ke
     users: dict[str, Any], laptop: Category
 ) -> None:
     sa = client_as(users["sa"])
-    item = call(sa, "POST", ITEMS, body()).json()
+    item = call(sa, "POST", ITEMS, body(dynamic_attributes=NB)).json()
     Category.objects.filter(pk=laptop.pk).update(is_active=False)
-    refused = call(sa, "POST", ITEMS, body())
+    refused = call(sa, "POST", ITEMS, body(dynamic_attributes=NB))
     assert refused.status_code == 400 and refused.json()["errors"][0]["field"] == "category_id"
     assert (
         call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"min_price": "1.00", "max_price": "2.00"}).status_code
@@ -454,13 +460,13 @@ def test_changing_category_drops_values_of_the_old_schema(users: dict[str, Any],
     add(other, "colour", "text")
     sa = client_as(users["sa"])
     item = create_item(sa, {"label": "X"}).json()
-    moved = call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"category_id": other.pk})
-    assert moved.status_code == 200 and moved.json()["dynamic_attributes"] == {}
+    moved = call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"category_id": other.pk, "dynamic_attributes": NB})
+    assert moved.status_code == 200 and moved.json()["dynamic_attributes"] == NB
     bad = call(
         sa,
         "PATCH",
         f"{ITEMS}{item['id']}/",
-        {"category_id": laptop.pk, "dynamic_attributes": {"colour": "red"}},
+        {"category_id": laptop.pk, "dynamic_attributes": {**NB, "colour": "red"}},
     )
     assert bad.status_code == 400
 
@@ -478,7 +484,7 @@ def test_required_attributes_block_activation_only(users: dict[str, Any], laptop
         e["field"] for e in refused.json()["errors"]
     ]
     assert "dynamic_attributes.colour" not in [e["field"] for e in refused.json()["errors"]]
-    call(sa, "PATCH", f"{ITEMS}{item.json()['id']}/", {"dynamic_attributes": {"label": "ok"}})
+    call(sa, "PATCH", f"{ITEMS}{item.json()['id']}/", {"dynamic_attributes": {**NB, "label": "ok"}})
     assert call(sa, "POST", url, {"status": "active"}).status_code == 200
 
 
@@ -486,10 +492,10 @@ def test_item_edit_audit_records_the_attribute_values(users: dict[str, Any], lap
     schema(laptop)
     sa = client_as(users["sa"])
     item = create_item(sa, {"cores": 4}).json()
-    call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"dynamic_attributes": {"cores": 8}})
+    call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"dynamic_attributes": {**NB, "cores": 8}})
     event = AuditEvent.objects.get(action="item_updated", target_ref=item["sku"])
-    assert event.before_values["dynamic_attributes"] == {"cores": 4}  # type: ignore[index]
-    assert event.after_values["dynamic_attributes"] == {"cores": 8}  # type: ignore[index]
+    assert event.before_values["dynamic_attributes"] == {**NB, "cores": 4}  # type: ignore[index]
+    assert event.after_values["dynamic_attributes"] == {**NB, "cores": 8}  # type: ignore[index]
 
 
 def test_every_data_type_is_covered_by_the_validator(db: None) -> None:

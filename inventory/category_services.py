@@ -30,6 +30,10 @@ UNIT_MAX = 20
 HELP_MAX = 200
 TEXT_MAX = 200
 SELECT_TYPES = (AttributeDataType.SELECT, AttributeDataType.MULTISELECT)
+# B18.1 (CR18): every category carries these two built-in attributes. Their key is also their CSV column.
+LOCKED_KEYS = ("name", "brand")
+LOCKED_LABELS = {"name": "Name", "brand": "Brand"}
+LOCKED_MESSAGE = "Name and Brand are built in and cannot be changed this way."
 
 
 def _record(request: HttpRequest, actor: User, action: str, kind: str, ref: str, **values: Any) -> None:
@@ -67,6 +71,7 @@ def attribute_values(attribute: Attribute) -> dict[str, Any]:
         "help_text": attribute.help_text,
         "is_searchable": attribute.is_searchable,
         "show_in_list": attribute.show_in_list,
+        "locked_role": attribute.locked_role,
     }
 
 
@@ -161,6 +166,7 @@ def create_category(request: HttpRequest, actor: User, data: dict[str, Any]) -> 
                 display_order=_next_order(Category),
             )
             _record(request, actor, "category_created", "category", key, after=category_values(category))
+            ensure_locked_attributes(category)
             for spec in specs:
                 create_attribute(
                     request, actor, category.pk, {k: v for k, v in spec.items() if k != "internal_key"}
@@ -255,6 +261,10 @@ def create_attribute(request: HttpRequest, actor: User, category_id: int, data: 
             "Use lowercase letters, digits and underscores, starting with a letter.",
             "internal_key",
         )
+    if str(key or "") in LOCKED_KEYS or name.casefold() in {
+        label.casefold() for label in LOCKED_LABELS.values()
+    }:
+        raise ApiError(409, "conflict", "Name and Brand are built into every category already.", "name")
     data_type = data.get("data_type")
     if data_type not in AttributeDataType.values:
         raise ApiError(400, "validation_error", "Choose a data type.", "data_type")
@@ -314,6 +324,18 @@ def _options_in_use(attribute: Attribute, removed: list[str]) -> dict[str, int]:
     return counts
 
 
+def _refuse_weakening(attribute: Attribute, data: dict[str, Any]) -> None:
+    """B18.1: a locked attribute keeps its label, stays required and active and has no options.
+
+    Sending the value it already has is fine; display settings (unit, help text, searchable, shown in
+    lists) may change.
+    """
+    same = {"name": attribute.name, "required": True, "is_active": True, "options": []}
+    for field, current in same.items():
+        if field in data and data[field] != current:
+            raise ApiError(400, "validation_error", LOCKED_MESSAGE, field)
+
+
 def update_attribute(
     request: HttpRequest, actor: User, category_id: int, attribute_id: int, data: dict[str, Any]
 ) -> Attribute:
@@ -335,8 +357,16 @@ def update_attribute(
         if attribute is None:
             raise ApiError(404, "not_found", "No such attribute.")
         before = attribute_values(attribute)
+        if attribute.locked_role:
+            _refuse_weakening(attribute, data)
         if "name" in data:
             attribute.name = _name(data)
+            if not attribute.locked_role and attribute.name.casefold() in {
+                label.casefold() for label in LOCKED_LABELS.values()
+            }:  # the same rule as create: Name and Brand are built in
+                raise ApiError(
+                    409, "conflict", "Name and Brand are built into every category already.", "name"
+                )
         if "options" in data:
             new_options = _clean_options(attribute.data_type, data["options"])
             gone = [o for o in attribute.options if o not in new_options]
@@ -493,30 +523,74 @@ def missing_required(category: Category, values: dict[str, Any]) -> dict[str, li
     }
 
 
-# ---- item names (B13.21) ----------------------------------------------------------------------------
-
-ITEM_NAME_MAX = 200
+# ---- Name and Brand: the built-in attributes of every category (B18.1, CR18) -----------------------------
 
 
-def _shown(attribute: Attribute, value: Any) -> str:
-    """One attribute value as it reads in an item name, or an empty text when it adds nothing."""
-    if value in (None, "", [], False):
-        return ""
-    if value is True:
-        return attribute.name
-    text = ", ".join(str(v) for v in value) if isinstance(value, list) else str(value)
-    return f"{text} {attribute.unit}".strip() if attribute.unit else text
+def ensure_locked_attributes(category: Category) -> None:
+    """Give the category its two locked attributes if it lacks them. Idempotent and safe to call concurrently.
 
-
-def derive_item_name(category: Category, values: dict[str, Any], sku: str) -> str:
-    """The display name of an item (B13.21): the category plus its main attribute values, else the SKU.
-
-    Main attributes are the active ones flagged `show_in_list`; a category that flags none uses its required
-    attributes. They read in the category's display order. Recomputed whenever the item is saved.
+    A plain text (or select) attribute that already uses the key `name` or `brand` is adopted: made text,
+    required, active and locked, so its stored values keep working. An attribute of another type under the key
+    is renamed `<key>_old` (the item values move with it) to free the key. New ones come first in the order.
     """
-    active = [a for a in category.attributes.all() if a.is_active]
-    main = [a for a in active if a.show_in_list] or [a for a in active if a.required]
-    parts = [text for a in main if (text := _shown(a, values.get(a.internal_key)))]
-    if not parts:
-        return sku[:ITEM_NAME_MAX]
-    return " ".join([category.name, *parts])[:ITEM_NAME_MAX].strip()
+    if category.attributes.filter(locked_role__in=LOCKED_KEYS).count() == len(LOCKED_KEYS):
+        return
+    from inventory.models import Item  # local: items import this module
+
+    with transaction.atomic():
+        Category.objects.select_for_update().get(pk=category.pk)
+        have = set(category.attributes.exclude(locked_role="").values_list("locked_role", flat=True))
+        first = (
+            category.attributes.order_by("display_order").values_list("display_order", flat=True).first() or 1
+        )
+        for index, key in enumerate(k for k in LOCKED_KEYS if k not in have):
+            order = first - len(LOCKED_KEYS) + index
+            clash = category.attributes.filter(internal_key=key).first()
+            if clash is not None and clash.data_type in (AttributeDataType.TEXT, AttributeDataType.SELECT):
+                clash.name, clash.data_type, clash.options = LOCKED_LABELS[key], AttributeDataType.TEXT, []
+                clash.required, clash.is_active, clash.locked_role = True, True, key
+                clash.is_searchable = True
+                clash.display_order = order
+                clash.save()
+                continue
+            if clash is not None:
+                moved = f"{key}_old"
+                while category.attributes.filter(internal_key=moved).exists():
+                    moved += "_"
+                clash.internal_key = moved
+                clash.save(update_fields=["internal_key"])
+                for item in Item.objects.filter(category=category, dynamic_attributes__has_key=key):
+                    values = dict(item.dynamic_attributes)
+                    values[moved] = values.pop(key)
+                    Item.objects.filter(pk=item.pk).update(dynamic_attributes=values)
+            Attribute.objects.create(
+                category=category,
+                internal_key=key,
+                name=LOCKED_LABELS[key],
+                data_type=AttributeDataType.TEXT,
+                required=True,
+                is_active=True,
+                display_order=order,
+                is_searchable=True,
+                show_in_list=True,
+                locked_role=key,
+            )
+
+
+def require_locked_values(category: Category, values: dict[str, Any]) -> None:
+    """Name and Brand must be typed (text, not blank) on every item write that sends attribute values."""
+    errors = {
+        key: [f"Enter the {LOCKED_LABELS[key].lower()}."]
+        for key in LOCKED_KEYS
+        if not str(values.get(key) or "").strip()
+    }
+    if errors:
+        raise ValidationError({"dynamic_attributes": errors})
+
+
+def display_name(name: str, brand: str | None) -> str:
+    """The item name with its brand, "Dell Latitude 5420" (not repeated if the name starts with it)."""
+    brand = (brand or "").strip()
+    if not brand or name.casefold().startswith(brand.casefold()):
+        return name
+    return f"{brand} {name}"

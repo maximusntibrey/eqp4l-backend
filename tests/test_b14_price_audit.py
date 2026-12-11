@@ -135,7 +135,17 @@ def test_the_blocked_attempt_is_in_the_scope_of_its_branch_admin_only(
 def test_base_range_changes_are_audited_with_old_and_new_values(users: dict[str, Any]) -> None:
     wa = client_as(users["wa"])
     cat = factories.category("Phone")
-    made = call(wa, "POST", ITEMS, {"category_id": cat.pk, "min_price": "10.00", "max_price": "20.00"}).json()
+    made = call(
+        wa,
+        "POST",
+        ITEMS,
+        {
+            "category_id": cat.pk,
+            "dynamic_attributes": {"name": "N", "brand": "B"},
+            "min_price": "10.00",
+            "max_price": "20.00",
+        },
+    ).json()
     created = AuditEvent.objects.get(action="price_range_changed")
     assert created.actor_id == users["wa"].pk and created.target_ref == made["sku"]
     assert created.before_values is None
@@ -150,13 +160,15 @@ def test_base_range_changes_are_audited_with_old_and_new_values(users: dict[str,
 def test_no_price_event_when_the_price_did_not_change(users: dict[str, Any]) -> None:
     sa = client_as(users["sa"])
     cat = factories.category("Phone")
-    plain = call(sa, "POST", ITEMS, {"category_id": cat.pk}).json()  # no price at all
+    plain = call(
+        sa, "POST", ITEMS, {"category_id": cat.pk, "dynamic_attributes": {"name": "N", "brand": "B"}}
+    ).json()  # no price at all
     assert not AuditEvent.objects.filter(action="price_range_changed").exists()
     priced = call(sa, "PATCH", f"{ITEMS}{plain['id']}/", {"min_price": "1.00", "max_price": "2.00"})
     assert priced.status_code == 200 and AuditEvent.objects.filter(action="price_range_changed").count() == 1
     same = call(sa, "PATCH", f"{ITEMS}{plain['id']}/", {"min_price": "1.00", "max_price": "2.00"})
     assert same.status_code == 200 and AuditEvent.objects.filter(action="price_range_changed").count() == 1
-    call(sa, "PATCH", f"{ITEMS}{plain['id']}/", {"dynamic_attributes": {}})
+    call(sa, "PATCH", f"{ITEMS}{plain['id']}/", {"dynamic_attributes": {"name": "N", "brand": "B"}})
     assert AuditEvent.objects.filter(action="price_range_changed").count() == 1
 
 
@@ -239,7 +251,11 @@ def test_another_branchs_maximum_is_shown_never_its_range(
     assert by_name["Branch B"]["max_price"] == "90.00"  # B's own maximum, not the base 100.00
     text = str(rows)
     assert "min" not in text and "70.00" not in text and "80.00" not in text
-    assert all(set(r) == {"branch_id", "branch_name", "kind", "quantity", "max_price"} for r in rows)
+    assert all(
+        set(r)
+        == {"branch_id", "branch_name", "location_id", "location_name", "kind", "quantity", "max_price"}
+        for r in rows
+    )
 
 
 def test_a_branch_without_an_override_shows_the_base_maximum_and_an_unpriced_item_null(

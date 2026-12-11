@@ -55,12 +55,23 @@ class Attribute(models.Model):
     help_text = models.CharField(max_length=200, blank=True, default="")  # hint under the input
     is_searchable = models.BooleanField(default=False)  # offered as a filter in item search (B13.13)
     show_in_list = models.BooleanField(default=False)  # shown as a column in item lists (B13.13)
+    # B18.1 (CR18): "name" or "brand" for the two built-in attributes every category carries, else "".
+    # A locked attribute is required and active for good, its type and key are fixed, and its label is set.
+    locked_role = models.CharField(max_length=10, blank=True, default="")
 
     class Meta:
         constraints = [
             models.UniqueConstraint(
                 fields=["category", "internal_key"], name="attributes_unique_key_per_category"
-            )
+            ),
+            models.UniqueConstraint(
+                fields=["category", "locked_role"],
+                condition=~models.Q(locked_role=""),
+                name="attributes_one_locked_role_per_category",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(locked_role__in=["", "name", "brand"]), name="attributes_locked_role_valid"
+            ),
         ]
         ordering = ["display_order", "name"]
 

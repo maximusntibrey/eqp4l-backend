@@ -29,6 +29,11 @@ def _latest() -> object:
     return _migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())
 
 
+def _before_cr18() -> object:
+    """The state these tests judge: the brand migrations done, CR18 (0023 and 0024) not yet applied."""
+    return _migrate([("inventory", "0022_b15_7_price_requests")])
+
+
 @pytest.fixture
 def old_apps() -> Iterator[object]:
     yield _migrate(BEFORE)
@@ -84,7 +89,7 @@ def _world(apps: object) -> dict[str, object]:
 def test_brand_names_become_a_brand_attribute_and_nothing_else_moves(old_apps: object) -> None:
     _world(old_apps)
     before = _counts()
-    new_apps = _latest()
+    new_apps = _before_cr18()
     Item = new_apps.get_model("inventory", "Item")  # type: ignore[attr-defined]
     Attribute = new_apps.get_model("inventory", "Attribute")  # type: ignore[attr-defined]
     values = {i.sku: i.dynamic_attributes for i in Item.objects.all()}
@@ -124,14 +129,14 @@ def test_an_existing_brand_value_is_never_overwritten(old_apps: object) -> None:
     NewItem = new_apps.get_model("inventory", "Item")  # type: ignore[attr-defined]
     NewItem.objects.filter(sku="B-X").update(dynamic_attributes={"brand": "Manual"})
     _migrate(BEFORE)  # back and forward again: the typed value stays
-    final = _latest()
+    final = _before_cr18()
     assert final.get_model("inventory", "Item").objects.get(sku="B-X").dynamic_attributes["brand"] == "Manual"  # type: ignore[attr-defined]
 
 
 @pytest.mark.django_db(transaction=True)
 def test_the_migration_reverses_and_gives_every_item_a_brand_again(old_apps: object) -> None:
     _world(old_apps)
-    _latest()
+    _before_cr18()
     old = _migrate(BEFORE)
     Item = old.get_model("inventory", "Item")  # type: ignore[attr-defined]
     brands = {i.sku: i.brand.name for i in Item.objects.select_related("brand")}
@@ -148,7 +153,7 @@ def test_the_migration_reverses_and_gives_every_item_a_brand_again(old_apps: obj
 @pytest.mark.django_db(transaction=True)
 def test_reversing_prefers_brand_over_brand_name_when_a_category_has_both(old_apps: object) -> None:
     """Deterministic reverse: `brand` wins over the fallback key `brand_name`, whatever the row order."""
-    latest = _latest()
+    latest = _before_cr18()
     Category = latest.get_model("inventory", "Category")  # type: ignore[attr-defined]
     Attribute = latest.get_model("inventory", "Attribute")  # type: ignore[attr-defined]
     Item = latest.get_model("inventory", "Item")  # type: ignore[attr-defined]

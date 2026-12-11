@@ -100,7 +100,7 @@ def test_m23_self_approval_is_a_super_admin_rule_only() -> None:
 
 def test_every_role_action_is_a_listed_action_and_none_is_unused() -> None:
     listed = set(ACTIONS)
-    assert len(ACTIONS) == len(listed) == 47
+    assert len(ACTIONS) == len(listed) == 52  # 47 plus five services actions (BSV1.1)
     held = set().union(*ROLE_ACTIONS.values())
     assert held <= listed
     assert listed - held == set()  # every action is held by someone (SA at least)

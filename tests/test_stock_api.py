@@ -150,6 +150,8 @@ def test_branch_availability_shows_only_name_and_available_of_other_active_branc
         {
             "branch_id": world["b"].pk,
             "branch_name": "Branch B",
+            "location_id": world["b"].pk,
+            "location_name": "Branch B",
             "kind": "branch",
             "quantity": 2,
             "max_price": None,

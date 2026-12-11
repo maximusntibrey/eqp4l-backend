@@ -160,7 +160,7 @@ def test_the_report_changes_nothing(users: dict[str, Any], world: dict[str, Any]
 
 
 def upload(client: Any, location: Any, *, dry_run: bool) -> Any:
-    text = "category,opening_quantity,unit_cost\nLaptop,3,10.00\n"
+    text = "category,name,brand,opening_quantity,unit_cost\nLaptop,Probe,Acme,3,10.00\n"
     data = {
         "file": SimpleUploadedFile("s.csv", io.BytesIO(text.encode()).read()),
         "dry_run": "true" if dry_run else "false",

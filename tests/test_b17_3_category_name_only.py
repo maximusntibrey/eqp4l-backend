@@ -55,7 +55,7 @@ def test_create_with_attributes_is_all_or_nothing(users: dict[str, Any]) -> None
         },
     )
     assert ok.status_code == 201, ok.content
-    assert [a["internal_key"] for a in ok.json()["attributes"]] == ["screen_size", "panel"]
+    assert [a["internal_key"] for a in ok.json()["attributes"]] == ["name", "brand", "screen_size", "panel"]
     bad = call(
         sa,
         "POST",

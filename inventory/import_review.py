@@ -32,7 +32,8 @@ from accounts.models import User
 from branches.models import Location, LocationKind
 from config.errors import ApiError, flatten
 from inventory import imports
-from inventory.imports import BASE_COLUMNS, EXTRA, MAX_ROWS, REQUIRED_COLUMNS, RowPlan
+from inventory.category_services import ensure_locked_attributes
+from inventory.imports import BASE_COLUMNS, EXTRA, LOCKED_COLUMNS, MAX_ROWS, REQUIRED_COLUMNS, RowPlan
 from inventory.models import Attribute, Category, Item
 from roles.permissions import require_action, require_location
 from roles.services import active_role
@@ -69,6 +70,7 @@ def _identity(cells: Cells, categories: dict[str, Category | None]) -> tuple[str
     category = categories[name.casefold()]
     if category is None:
         return None
+    ensure_locked_attributes(category)  # B18.1: the name and brand columns belong to every category
     try:
         attributes = imports._attribute_values(category, cells)
     except (ApiError, ValidationError):
@@ -124,10 +126,15 @@ def _missing(cells: Cells, existing: _Index) -> list[dict[str, str]]:
     out = []
     sku = cells.get("sku", "").casefold()
     new_item = not sku or sku not in existing.by_sku
-    needed = (["category"] if new_item else []) + REQUIRED_COLUMNS
+    # B18.1: a new item is named and branded in the file; a stock row for an existing item is not
+    needed = (["category", *LOCKED_COLUMNS] if new_item else []) + REQUIRED_COLUMNS
     for column in needed:
         if not cells.get(column, "").strip():
-            message = "The unit cost is required." if column == "unit_cost" else "This column is needed."
+            message = {
+                "unit_cost": "The unit cost is required.",
+                "name": "Enter the name.",
+                "brand": "Enter the brand.",
+            }.get(column, "This column is needed.")
             out.append({"field": column, "message": message})
     return out
 
@@ -248,7 +255,11 @@ def _clean_rows(payload: list[dict[str, Any]]) -> list[tuple[int, Cells]]:
         raise ApiError(400, "validation_error", "Send at least one row.", "rows")
     if len(payload) > MAX_ROWS:
         raise ApiError(400, "validation_error", f"At most {MAX_ROWS} rows.", "rows")
-    allowed = set(BASE_COLUMNS) | set(Attribute.objects.values_list("internal_key", flat=True))
+    allowed = (
+        set(BASE_COLUMNS)
+        | set(LOCKED_COLUMNS)
+        | set(Attribute.objects.values_list("internal_key", flat=True))
+    )
     rows: list[tuple[int, Cells]] = []
     numbers: set[int] = set()
     for entry in payload:

@@ -108,7 +108,7 @@ def test_patch_checks_the_new_end_against_the_stored_other_end(users: dict[str, 
     assert call(wa, "PATCH", url, {"min_price": "10.00", "max_price": "20.00"}).status_code == 200
     assert price(item["id"]) == (Decimal("10.00"), Decimal("20.00"))
     assert (
-        call(wa, "PATCH", url, {"dynamic_attributes": {}}).status_code == 200
+        call(wa, "PATCH", url, {"dynamic_attributes": {"name": "N", "brand": "B"}}).status_code == 200
     )  # no price field: range untouched
     assert price(item["id"]) == (Decimal("10.00"), Decimal("20.00"))
 

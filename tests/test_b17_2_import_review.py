@@ -17,7 +17,7 @@ from tests.api import call, client_as
 
 REVIEW = "/api/v1/item-imports/review/"
 CONFIRM = "/api/v1/item-imports/confirm/"
-HEADER = "category,brand,model,ram_gb,sku,opening_quantity,unit_cost,max_price,min_price"
+HEADER = "category,brand,model,ram_gb,sku,opening_quantity,unit_cost,max_price,min_price,name"
 
 
 @pytest.fixture(autouse=True)
@@ -71,7 +71,7 @@ def wa(users: dict[str, Any]) -> APIClient:
 
 
 def test_a_clean_file_is_all_ready_and_nothing_is_written(wa: APIClient, locations: Any) -> None:
-    text = f"{HEADER}\nLaptop,HP,250,8,,10,1200.50,,\nLaptop,Dell,5420,16,,4,15.00,,\n"
+    text = f"{HEADER}\nLaptop,HP,250,8,,10,1200.50,,,N\nLaptop,Dell,5420,16,,4,15.00,,,N\n"
     resp = review(wa, text, locations["wh"])
     assert resp.status_code == 200, resp.content
     body = resp.json()
@@ -84,10 +84,10 @@ def test_a_clean_file_is_all_ready_and_nothing_is_written(wa: APIClient, locatio
 def test_rows_identical_to_an_earlier_row_are_dropped_and_listed(wa: APIClient, locations: Any) -> None:
     text = (
         f"{HEADER}\n"
-        "Laptop,HP,250,8,,10,1200,,\n"
-        "laptop, hp ,250,8,,3,1200,,\n"  # same item: case and spaces do not matter
-        "Laptop,HP,250,16,,3,1200,,\n"  # different RAM: a different item
-        "Laptop,HP,250,8,,1,1,,\n"  # same as row 2 again
+        "Laptop,HP,250,8,,10,1200,,,N\n"
+        "laptop, hp ,250,8,,3,1200,,,N\n"  # same item: case and spaces do not matter
+        "Laptop,HP,250,16,,3,1200,,,N\n"  # different RAM: a different item
+        "Laptop,HP,250,8,,1,1,,,N\n"  # same as row 2 again
     )
     body = review(wa, text, locations["wh"]).json()
     assert sorted(rows_of(body, "ready")) == [2, 4]
@@ -106,9 +106,9 @@ def test_rows_identical_to_an_existing_item_are_dropped_and_name_the_item(
         sku="SKU-000001",
         name="HP 250",
         category=laptop,
-        dynamic_attributes={"brand": "HP", "model": "250", "ram_gb": 8},
+        dynamic_attributes={"name": "N", "brand": "HP", "model": "250", "ram_gb": 8},
     )
-    text = f"{HEADER}\nLaptop,hp,250,8,,10,1200,,\nLaptop,HP,250,32,,10,1200,,\n"
+    text = f"{HEADER}\nLaptop,hp,250,8,,10,1200,,,N\nLaptop,HP,250,32,,10,1200,,,N\n"
     body = review(wa, text, locations["wh"]).json()
     dup = rows_of(body, "duplicates")[2]
     assert dup["of_sku"] == item.sku and item.sku in dup["reason"]
@@ -117,7 +117,7 @@ def test_rows_identical_to_an_existing_item_are_dropped_and_name_the_item(
 
 
 def test_multiselect_values_are_compared_without_order(wa: APIClient, locations: Any) -> None:
-    text = "category,tags,opening_quantity,unit_cost\nLaptop,a;b,1,5\nLaptop,b;a,2,5\n"
+    text = "category,tags,name,brand,opening_quantity,unit_cost\nLaptop,a;b,N,B,1,5\nLaptop,b;a,N,B,2,5\n"
     body = review(wa, text, locations["wh"]).json()
     assert sorted(rows_of(body, "ready")) == [2] and sorted(rows_of(body, "duplicates")) == [3]
 
@@ -125,12 +125,12 @@ def test_multiselect_values_are_compared_without_order(wa: APIClient, locations:
 def test_incomplete_rows_come_back_fixable_with_every_missing_field(wa: APIClient, locations: Any) -> None:
     text = (
         f"{HEADER}\n"
-        "Laptop,HP,250,8,,10,1200,,\n"
-        "Laptop,Dell,5420,16,,,,,\n"  # no quantity, no cost
-        ",Acer,A1,4,,2,10,,\n"  # no category
-        "Laptop,Asus,X1,abc,,2,10,,\n"  # attribute is not a number
-        "Laptop,Lenovo,T14,8,,2,10,50,60\n"  # minimum above maximum
-        "Tablet,Samsung,T,1,,2,10,,\n"  # unknown category
+        "Laptop,HP,250,8,,10,1200,,,N\n"
+        "Laptop,Dell,5420,16,,,,,,N\n"  # no quantity, no cost
+        ",Acer,A1,4,,2,10,,,N\n"  # no category
+        "Laptop,Asus,X1,abc,,2,10,,,N\n"  # attribute is not a number
+        "Laptop,Lenovo,T14,8,,2,10,50,60,N\n"  # minimum above maximum
+        "Tablet,Samsung,T,1,,2,10,,,N\n"  # unknown category
     )
     body = review(wa, text, locations["wh"]).json()
     assert sorted(rows_of(body, "ready")) == [2]
@@ -149,14 +149,17 @@ def test_a_row_naming_only_an_existing_sku_is_a_stock_row_not_a_duplicate(
     wa: APIClient, locations: Any
 ) -> None:
     Item.objects.create(
-        sku="SKU-000009", name="X", category=factories.category("Laptop"), dynamic_attributes={"brand": "HP"}
+        sku="SKU-000009",
+        name="N",
+        category=factories.category("Laptop"),
+        dynamic_attributes={"name": "N", "brand": "HP"},
     )
     text = (
         f"{HEADER}\n"
-        ",,,,SKU-000009,5,10,,\n"  # stock for the existing item
-        ",,,,sku-000009,5,10,,\n"  # the same again: a duplicate of row 2
-        "Laptop,Dell,,,SKU-000009,5,10,,\n"  # claims the SKU with other details
-        "Laptop,HP,,,SKU-000009,5,10,,\n"  # claims the SKU with the same details: a duplicate of the item
+        ",,,,SKU-000009,5,10,,,N\n"  # stock for the existing item
+        ",,,,sku-000009,5,10,,,N\n"  # the same again: a duplicate of row 2
+        "Laptop,Dell,,,SKU-000009,5,10,,,N\n"  # claims the SKU with other details
+        "Laptop,HP,,,SKU-000009,5,10,,,N\n"  # claims the SKU with the same details: a duplicate of the item
     )
     body = review(wa, text, locations["wh"]).json()
     assert sorted(rows_of(body, "ready")) == [2]
@@ -191,8 +194,8 @@ def test_unknown_columns_are_ignored_and_listed_and_missing_columns_become_fixab
     assert resp.status_code == 200, resp.content
     body = resp.json()
     ignored = body["ignored_columns"]
-    assert [i.split(" ")[0] for i in ignored] == ["nonsense", "name", "selling_price"]
-    assert "made from the category" in ignored[1] and "min_price and max_price" in ignored[2]
+    assert [i.split(" ")[0] for i in ignored] == ["nonsense", "selling_price"]  # name is a real column again
+    assert "min_price and max_price" in ignored[1]
     assert body["ready"] == [] and sorted(rows_of(body, "to_fix")) == [2, 3]
     row = rows_of(body, "to_fix")[2]
     assert "nonsense" not in row["cells"] and row["cells"]["opening_quantity"] == ""
@@ -209,7 +212,7 @@ def test_a_missing_category_column_makes_new_rows_fixable(wa: APIClient, locatio
 
 
 def test_a_clean_file_has_no_ignored_columns(wa: APIClient, locations: Any) -> None:
-    body = review(wa, f"{HEADER}\nLaptop,HP,250,8,,10,5,,\n", locations["wh"]).json()
+    body = review(wa, f"{HEADER}\nLaptop,HP,250,8,,10,5,,,N\n", locations["wh"]).json()
     assert body["ignored_columns"] == []
 
 
@@ -217,7 +220,7 @@ def test_confirm_after_filling_the_missing_cells_imports(wa: APIClient, location
     text = "category,brand,model,nonsense\nLaptop,HP,250,x\n"
     body = review(wa, text, locations["wh"]).json()
     fix = body["to_fix"][0]
-    fix["cells"].update({"opening_quantity": "3", "unit_cost": "10"})
+    fix["cells"].update({"name": "N", "opening_quantity": "3", "unit_cost": "10"})
     resp = confirm(wa, [{"row": fix["row"], "cells": fix["cells"]}], locations["wh"])
     assert resp.status_code == 200, resp.content
     assert resp.json()["committed"] is True and resp.json()["imported"] == 1
@@ -225,7 +228,7 @@ def test_confirm_after_filling_the_missing_cells_imports(wa: APIClient, location
 
 
 def test_confirm_tolerates_the_extra_marker_the_review_returned(wa: APIClient, locations: Any) -> None:
-    text = "category,brand,opening_quantity,unit_cost\nLaptop,HP,2,5,surplus\n"
+    text = "category,brand,name,opening_quantity,unit_cost\nLaptop,HP,N,2,5,surplus\n"
     fix = review(wa, text, locations["wh"]).json()["to_fix"][0]
     assert fix["cells"]["_extra"] == "1"
     resp = confirm(wa, [{"row": fix["row"], "cells": fix["cells"]}], locations["wh"])
@@ -252,7 +255,9 @@ def test_the_one_step_import_stays_strict_about_columns(wa: APIClient, locations
 def test_nothing_is_imported_until_confirm_and_confirm_imports_the_reviewed_rows(
     wa: APIClient, locations: Any, users: dict[str, Any]
 ) -> None:
-    text = f"{HEADER}\nLaptop,HP,250,8,,10,1200.50,,\nLaptop,HP,250,8,,3,1200,,\nLaptop,Dell,5420,,,,,,\n"
+    text = (
+        f"{HEADER}\nLaptop,HP,250,8,,10,1200.50,,,N\nLaptop,HP,250,8,,3,1200,,,N\nLaptop,Dell,5420,,,,,,,N\n"
+    )
     report = review(wa, text, locations["wh"]).json()
     assert nothing_written() and len(report["duplicates"]) == 1 and len(report["to_fix"]) == 1
     fixed = report["to_fix"][0]
@@ -276,10 +281,25 @@ def test_nothing_is_imported_until_confirm_and_confirm_imports_the_reviewed_rows
 
 def test_confirm_with_a_row_still_incomplete_imports_nothing(wa: APIClient, locations: Any) -> None:
     rows = [
-        {"row": 2, "cells": {"category": "Laptop", "brand": "HP", "opening_quantity": "1", "unit_cost": "5"}},
+        {
+            "row": 2,
+            "cells": {
+                "category": "Laptop",
+                "name": "N",
+                "brand": "HP",
+                "opening_quantity": "1",
+                "unit_cost": "5",
+            },
+        },
         {
             "row": 3,
-            "cells": {"category": "Laptop", "brand": "Dell", "opening_quantity": "", "unit_cost": "5"},
+            "cells": {
+                "category": "Laptop",
+                "name": "N",
+                "brand": "Dell",
+                "opening_quantity": "",
+                "unit_cost": "5",
+            },
         },
     ]
     resp = confirm(wa, rows, locations["wh"])
@@ -293,7 +313,7 @@ def test_confirm_with_a_row_still_incomplete_imports_nothing(wa: APIClient, loca
 
 
 def test_confirm_drops_duplicates_again_because_it_trusts_nothing(wa: APIClient, locations: Any) -> None:
-    cells = {"category": "Laptop", "brand": "HP", "opening_quantity": "2", "unit_cost": "5"}
+    cells = {"category": "Laptop", "name": "N", "brand": "HP", "opening_quantity": "2", "unit_cost": "5"}
     resp = confirm(wa, [{"row": 2, "cells": cells}, {"row": 3, "cells": dict(cells)}], locations["wh"])
     body = resp.json()
     assert (
@@ -307,7 +327,16 @@ def test_confirm_drops_duplicates_again_because_it_trusts_nothing(wa: APIClient,
 
 def test_confirm_is_idempotent(wa: APIClient, locations: Any) -> None:
     rows = [
-        {"row": 2, "cells": {"category": "Laptop", "brand": "HP", "opening_quantity": "2", "unit_cost": "5"}}
+        {
+            "row": 2,
+            "cells": {
+                "category": "Laptop",
+                "name": "N",
+                "brand": "HP",
+                "opening_quantity": "2",
+                "unit_cost": "5",
+            },
+        }
     ]
     key = uuid.uuid4()
     first = confirm(wa, rows, locations["wh"], key=key)
@@ -321,7 +350,13 @@ def test_confirm_is_idempotent(wa: APIClient, locations: Any) -> None:
         [
             {
                 "row": 2,
-                "cells": {"category": "Laptop", "brand": "X", "opening_quantity": "1", "unit_cost": "1"},
+                "cells": {
+                    "category": "Laptop",
+                    "name": "N",
+                    "brand": "X",
+                    "opening_quantity": "1",
+                    "unit_cost": "1",
+                },
             }
         ],
         locations["wh"],
@@ -356,7 +391,7 @@ def test_confirm_needs_the_key_header(wa: APIClient, locations: Any) -> None:
 
 
 def test_the_one_step_import_still_works_unchanged(wa: APIClient, locations: Any) -> None:
-    text = f"{HEADER}\nLaptop,HP,250,8,,10,1200.50,,\n"
+    text = f"{HEADER}\nLaptop,HP,250,8,,10,1200.50,,,N\n"
     resp = wa.post(
         "/api/v1/item-imports/",
         {"file": upload(text), "dry_run": "false", "location_id": locations["wh"].pk},
@@ -375,23 +410,23 @@ def test_the_one_step_import_still_works_unchanged(wa: APIClient, locations: Any
 )
 def test_role_matrix_on_both_steps(users: dict[str, Any], locations: Any, role: str, ok: bool) -> None:
     client = client_as(users[role])
-    text = f"{HEADER}\nLaptop,HP,250,8,,10,1200,,\n"
+    text = f"{HEADER}\nLaptop,HP,250,8,,10,1200,,,N\n"
     first = review(client, text, locations["wh"])
-    cells = {"category": "Laptop", "brand": "HP", "opening_quantity": "1", "unit_cost": "1"}
+    cells = {"category": "Laptop", "name": "N", "brand": "HP", "opening_quantity": "1", "unit_cost": "1"}
     second = confirm(client, [{"row": 2, "cells": cells}], locations["wh"])
     assert (first.status_code, second.status_code) == ((200, 200) if ok else (403, 403))
     assert Item.objects.count() == (1 if ok else 0)
 
 
 def test_unauthenticated_is_refused(locations: Any) -> None:
-    assert review(APIClient(), f"{HEADER}\nLaptop,HP,250,8,,10,1200,,\n", locations["wh"]).status_code in (
+    assert review(APIClient(), f"{HEADER}\nLaptop,HP,250,8,,10,1200,,,N\n", locations["wh"]).status_code in (
         401,
         403,
     )
 
 
 def test_a_branch_is_refused_and_so_is_an_unknown_location(wa: APIClient, locations: Any) -> None:
-    text = f"{HEADER}\nLaptop,HP,250,8,,10,1200,,\n"
+    text = f"{HEADER}\nLaptop,HP,250,8,,10,1200,,,N\n"
     assert review(wa, text, locations["a"]).status_code in (400, 403)
     bad = wa.post(
         REVIEW,
@@ -408,7 +443,7 @@ def test_a_branch_is_refused_and_so_is_an_unknown_location(wa: APIClient, locati
 
 
 def test_location_defaults_to_the_users_own_warehouse(wa: APIClient) -> None:
-    resp = review(wa, f"{HEADER}\nLaptop,HP,250,8,,10,1200,,\n")
+    resp = review(wa, f"{HEADER}\nLaptop,HP,250,8,,10,1200,,,N\n")
     assert resp.status_code == 200 and resp.json()["location_id"]
 
 

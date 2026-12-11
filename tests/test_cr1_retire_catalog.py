@@ -77,7 +77,7 @@ def test_key_specs_is_retired_but_the_contract_shape_stays(users: dict[str, Any]
     """B13.4: key_specs is gone from the item, and writing it is refused (B13.20)."""
     sa = client_as(users["sa"])
     cat = factories.category("Tablet")
-    data = {"category_id": cat.pk}
+    data = {"category_id": cat.pk, "dynamic_attributes": {"name": "Tab", "brand": "Acme"}}
     created = call(sa, "POST", ITEMS, data)
     assert created.status_code == 201 and "key_specs" not in created.json()
     refused = call(sa, "POST", ITEMS, {**data, "key_specs": {"ram_gb": 8}})
@@ -106,7 +106,7 @@ def test_a_brand_new_category_works_end_to_end(users: dict[str, Any]) -> None:
         ITEMS,
         {
             "category_id": made["id"],
-            "dynamic_attributes": {"wheel_in": 29},
+            "dynamic_attributes": {"name": "Bike", "brand": "Acme", "wheel_in": 29},
         },
     ).json()
     attributes = sa.get(f"/api/v1/categories/{made['id']}/").json()["attributes"]
@@ -116,13 +116,23 @@ def test_a_brand_new_category_works_end_to_end(users: dict[str, Any]) -> None:
     url = f"{ITEMS}{item['id']}/status/"
     flag = f"{base}{wheel.json()['id']}/"
     assert call(sa, "PATCH", flag, {"required": True}).status_code == 200
-    assert call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"dynamic_attributes": {}}).status_code == 200
+    assert (
+        call(
+            sa, "PATCH", f"{ITEMS}{item['id']}/", {"dynamic_attributes": {"name": "Bike", "brand": "Acme"}}
+        ).status_code
+        == 200
+    )
     blocked = call(sa, "POST", url, {"status": "active"})
     assert (
         blocked.status_code == 400 and blocked.json()["errors"][0]["field"] == "dynamic_attributes.wheel_in"
     )
     assert (
-        call(sa, "PATCH", f"{ITEMS}{item['id']}/", {"dynamic_attributes": {"wheel_in": 27}}).status_code
+        call(
+            sa,
+            "PATCH",
+            f"{ITEMS}{item['id']}/",
+            {"dynamic_attributes": {"name": "Bike", "brand": "Acme", "wheel_in": 27}},
+        ).status_code
         == 200
     )
     assert call(sa, "POST", url, {"status": "active"}).status_code == 200
@@ -131,7 +141,9 @@ def test_a_brand_new_category_works_end_to_end(users: dict[str, Any]) -> None:
 def test_a_category_without_required_attributes_activates_with_only_an_image(users: dict[str, Any]) -> None:
     sa = client_as(users["sa"])
     cat = factories.category("Plain")
-    made = call(sa, "POST", ITEMS, {"category_id": cat.pk}).json()
+    made = call(
+        sa, "POST", ITEMS, {"category_id": cat.pk, "dynamic_attributes": {"name": "P", "brand": "Acme"}}
+    ).json()
     assert call(sa, "POST", f"{ITEMS}{made['id']}/status/", {"status": "active"}).status_code == 400
     upload(sa, made["id"], png())
     assert call(sa, "POST", f"{ITEMS}{made['id']}/status/", {"status": "active"}).status_code == 200
@@ -180,14 +192,14 @@ def test_csv_attribute_columns_come_from_the_categories(
     factories.attribute(cat, "weight_kg", "decimal")
     factories.attribute(cat, "extras", "multiselect", options=["bell", "light"])
     sa = client_as(users["sa"])
-    head = "category,opening_quantity,unit_cost,wheel_in,frame,electric,weight_kg,extras\n"
-    good = head + "Bikes,2,100.00,29,M,true,13.5,bell;light\n"
+    head = "category,name,brand,opening_quantity,unit_cost,wheel_in,frame,electric,weight_kg,extras\n"
+    good = head + "Bikes,Trail,Acme,2,100.00,29,M,true,13.5,bell;light\n"
     done = _csv(sa, good, locations["wh"], dry_run=False)
     assert done.status_code == 200 and done.json()["committed"] is True, done.content
-    values = Item.objects.get(
-        category=cat
-    ).dynamic_attributes  # the name column is ignored: the name is derived
+    values = Item.objects.get(category=cat).dynamic_attributes
     assert values == {
+        "name": "Trail",
+        "brand": "Acme",
         "wheel_in": 29,
         "frame": "M",
         "electric": True,
@@ -205,13 +217,13 @@ def test_csv_attribute_errors_name_the_row_and_column(
     other = factories.category("Pumps")
     factories.attribute(other, "psi", "number")
     sa = client_as(users["sa"])
-    head = "category,opening_quantity,unit_cost,wheel_in,frame,psi\n"
+    head = "category,name,brand,opening_quantity,unit_cost,wheel_in,frame,psi\n"
     text = (
         head
-        + "Bikes,1,1.00,big,M,\n"  # not a whole number
-        + "Bikes,1,1.00,29,XL,\n"  # not an option
-        + "Bikes,1,1.00,29,M,30\n"  # psi is not an attribute of Bikes
-        + "Pumps,1,1.00,,,30\n"  # fine
+        + "Bikes,A,B,1,1.00,big,M,\n"  # not a whole number
+        + "Bikes,A,B,1,1.00,29,XL,\n"  # not an option
+        + "Bikes,A,B,1,1.00,29,M,30\n"  # psi is not an attribute of Bikes
+        + "Pumps,A,B,1,1.00,,,30\n"  # fine
     )
     response = _csv(sa, text, locations["wh"])
     errors = {(e["row"], e["field"]) for e in response.json()["errors"]}
