@@ -37,6 +37,7 @@ class BranchSerializer(serializers.Serializer[object]):
     id = serializers.IntegerField()
     kind = serializers.ChoiceField(choices=LocationKind.choices)
     branch_type = serializers.ChoiceField(choices=LocationKind.choices, source="kind")  # same value as `kind`
+    location_type = serializers.ChoiceField(choices=LocationKind.choices, source="kind")  # B17.6: same again
     code = serializers.CharField()
     name = serializers.CharField()
     is_active = serializers.BooleanField()

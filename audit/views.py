@@ -42,6 +42,8 @@ class ActivityEventSerializer(serializers.ModelSerializer[AuditEvent]):
     user_role = serializers.CharField(source="actor_role")
     branch_id = serializers.IntegerField(source="location_id", allow_null=True)
     branch_name = serializers.SerializerMethodField()
+    location_id = serializers.IntegerField(allow_null=True)  # B17.6: same as `branch_id`
+    location_name = serializers.SerializerMethodField()  # B17.6: same as `branch_name`
 
     class Meta:
         model = AuditEvent
@@ -53,6 +55,8 @@ class ActivityEventSerializer(serializers.ModelSerializer[AuditEvent]):
             "user_role",
             "branch_id",
             "branch_name",
+            "location_id",
+            "location_name",
             "action",
             "target_type",
             "target_ref",
@@ -62,10 +66,14 @@ class ActivityEventSerializer(serializers.ModelSerializer[AuditEvent]):
     def get_branch_name(self, obj: AuditEvent) -> str | None:
         return obj.location.name if obj.location else None
 
+    def get_location_name(self, obj: AuditEvent) -> str | None:
+        return obj.location.name if obj.location else None
+
 
 class ActivityQuerySerializer(serializers.Serializer[object]):
     user_id = serializers.IntegerField(required=False, min_value=1)
     branch_id = serializers.IntegerField(required=False, min_value=1)
+    location_id = serializers.IntegerField(required=False, min_value=1)  # B17.6: alias of `branch_id`
     action = serializers.CharField(required=False, max_length=60)
     role = serializers.ChoiceField(choices=ROLE_PRIORITY, required=False)  # the acting user's role (job type)
     target_type = serializers.CharField(required=False, max_length=40)  # the module / entity type
@@ -93,7 +101,11 @@ def filtered_events(request: Request) -> QuerySet[AuditEvent]:
     query = ActivityQuerySerializer(data=request.query_params)
     query.is_valid(raise_exception=True)
     params = query.validated_data
-    qs = scoped_events(cast(User, request.user), request._request.session, params.get("branch_id"))
+    qs = scoped_events(
+        cast(User, request.user),
+        request._request.session,
+        params.get("branch_id") or params.get("location_id"),
+    )
     if "user_id" in params:
         qs = qs.filter(actor_id=params["user_id"])
     if "action" in params:

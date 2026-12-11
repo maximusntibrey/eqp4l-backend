@@ -39,7 +39,7 @@ MENUS: dict[str, list[tuple[str, str, str]]] = {
         _HOME,
         ("items", "Items", "/items"),
         ("warehouse", "Warehouse", "/warehouse"),
-        ("branches", "Branches", "/branches"),
+        ("branches", "Branches and warehouses", "/branches"),  # B17.6 (CR15)
         ("users", "Users", "/users"),
     ],
 }
