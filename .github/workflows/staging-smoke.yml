@@ -1,0 +1,72 @@
+name: Staging smoke
+# O4.7: runs scripts/api-smoke.py against STAGING after Railway reports a successful staging deploy.
+# Railway's GitHub app creates a Deployment per deploy (environment "EQuanz-Inventory / staging",
+# creator railway-app[bot]) and posts deployment_status events (in_progress, then success or failure).
+# Never point this at production: the smoke writes real rows.
+on:
+  deployment_status:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    # Manual runs always go; deployment events only for a successful Railway STAGING deploy.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.deployment_status.state == 'success' &&
+       github.event.deployment.creator.login == 'railway-app[bot]' &&
+       github.event.deployment_status.environment == 'EQuanz-Inventory / staging')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      STAGING_API_URL: ${{ vars.STAGING_API_URL }}
+      STAGING_FRONTEND_ORIGIN: ${{ vars.STAGING_FRONTEND_ORIGIN }}
+      STAGING_SMOKE_LOGIN: ${{ vars.STAGING_SMOKE_LOGIN }}
+      API_SMOKE_PASSWORD: ${{ secrets.STAGING_SMOKE_PASSWORD }}
+      PRODUCTION_API_URL: ${{ vars.PRODUCTION_API_URL }}
+      EVENT_NAME: ${{ github.event_name }}
+      DEPLOY_ENVIRONMENT: ${{ github.event.deployment_status.environment }}
+      DEPLOY_CREATOR: ${{ github.event.deployment.creator.login }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check configuration and refuse production
+        run: |
+          missing=0
+          for v in STAGING_API_URL STAGING_FRONTEND_ORIGIN STAGING_SMOKE_LOGIN API_SMOKE_PASSWORD; do
+            if [ -z "${!v}" ]; then echo "::error::$v is not set (see docs/RUNBOOK.md, Staging smoke automation)"; missing=1; fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+          case "$STAGING_API_URL" in
+            https://*) ;;
+            *) echo "::error::STAGING_API_URL must start with https://"; exit 1 ;;
+          esac
+          if [ "$EVENT_NAME" = "deployment_status" ]; then
+            [ "$DEPLOY_ENVIRONMENT" = "EQuanz-Inventory / staging" ] || { echo "::error::not the staging environment; refusing"; exit 1; }
+            [ "$DEPLOY_CREATOR" = "railway-app[bot]" ] || { echo "::error::deployment not created by railway-app[bot]; refusing"; exit 1; }
+          fi
+          # exact match against the production URL (set PRODUCTION_API_URL as a repository variable)
+          if [ -n "$PRODUCTION_API_URL" ] && [ "${STAGING_API_URL%/}" = "${PRODUCTION_API_URL%/}" ]; then
+            echo "::error::STAGING_API_URL equals the production URL; refusing"; exit 1
+          fi
+      - name: Wait for staging health (database ok)
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 10 "${STAGING_API_URL%/}/health/" | grep -q '"database":"ok"'; then echo "healthy"; exit 0; fi
+            echo "waiting ($i/30)"; sleep 10
+          done
+          echo "::error::staging /health/ did not report database ok within 5 minutes"; exit 1
+      - name: API smoke test
+        run: >-
+          python scripts/api-smoke.py
+          --base "${STAGING_API_URL%/}"
+          --origin "${STAGING_FRONTEND_ORIGIN%/}"
+          --login "$STAGING_SMOKE_LOGIN"

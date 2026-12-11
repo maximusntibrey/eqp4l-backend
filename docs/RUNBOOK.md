@@ -119,6 +119,21 @@ python scripts/api-smoke.py --base https://staging.example --origin https://fron
 
 Options: `--base` (default `http://localhost:8000`), `--origin` (default `http://localhost:5173`), `--login`, `--password` (or `API_SMOKE_PASSWORD`). The writes are real rows: run it against a local or staging stack, never production. `tests/test_api_matrix.py` is the pytest twin: every operation in `openapi.yaml` for every role, the Idempotency-Key rules, the CORS preflight of every write path and every GET response checked against its published schema.
 
+## Staging smoke automation (O4.7)
+
+`.github/workflows/staging-smoke.yml` runs `scripts/api-smoke.py` against staging. Triggers: `workflow_dispatch`, and `deployment_status`. Railway's GitHub app creates a GitHub Deployment per deploy (environment `EQuanz-Inventory / staging`, creator `railway-app[bot]`) and posts `in_progress` then `success` or `failure`; the job runs only on `success`, for a deployment created by `railway-app[bot]`, in exactly the environment `EQuanz-Inventory / staging`. Production deploys never match. The job waits up to 5 minutes for `/health/` to report `"database":"ok"`, then runs the smoke; any failure fails the workflow. It refuses a URL that is not https or that equals the optional repository variable `PRODUCTION_API_URL`.
+
+Set in the repo (Settings, Secrets and variables, Actions). Owner action; the workflow fails with a clear message until all four exist:
+
+| Name | Kind | Value |
+|---|---|---|
+| `STAGING_API_URL` | variable | staging backend base URL, https (the Railway staging domain of eqp4l-backend) |
+| `STAGING_FRONTEND_ORIGIN` | variable | staging frontend origin (used as the `Origin` header and CORS check) |
+| `STAGING_SMOKE_LOGIN` | variable | login id of a dedicated staging test user, for example `WA-0001`, with no forced password change pending |
+| `STAGING_SMOKE_PASSWORD` | secret | that user's password |
+
+The smoke creates and deactivates real rows (draft item, user, branch, receipt, dispatch, sale), so use staging only. `scripts/staging-smoke.ps1` stays the local Docker staging check (localhost only).
+
 ## Proxy count and rate limits
 
 `NUM_PROXIES` (default 0), `THROTTLE_AUTH` (`20/min`), `THROTTLE_WRITES` (`240/min`) and `THROTTLE_PUBLIC` (`60/min`) are read from the environment (`config/settings.py`). Behind Railway the proxy count should be 1 so lockout, throttles and audit use the real client address; setting `NUM_PROXIES=1` on Railway needs the owner's go-ahead (nothing has been changed on Railway). If users report "too many requests" behind the proxy, check `NUM_PROXIES` first; to loosen a limit, raise the number, never set it to 0.

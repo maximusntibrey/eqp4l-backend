@@ -203,9 +203,10 @@ def cycles(s: Smoke) -> None:
     if category:
         s.call("GET", f"/api/v1/categories/{category['id']}/")
     if "items.manage" in permissions and category:
-        values = (
-            {"note": f"smoke {tag}"} if first(category.get("attributes", []), internal_key="note") else {}
-        )
+        # Name and Brand are locked, required attributes of every category (B18.1)
+        values = {"name": f"Smoke item {tag}", "brand": "Smoke"}
+        if first(category.get("attributes", []), internal_key="note"):
+            values["note"] = f"smoke {tag}"
         status, item = s.call(
             "POST",
             "/api/v1/items/",
@@ -301,7 +302,11 @@ def cycles(s: Smoke) -> None:
         status, sale = s.call(
             "POST",
             "/api/v1/sales/",
-            {"payment_method": "cash", "lines": [{"item_id": active["id"], "quantity": 1}]},
+            {
+                "payment_method": "cash",
+                "customer": {"name": "API Smoke", "phone": "0240000001"},
+                "lines": [{"item_id": active["id"], "quantity": 1}],
+            },
         )
         if status == 201 and "sales.cancel" in permissions:
             s.call(
