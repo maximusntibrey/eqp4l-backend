@@ -49,6 +49,8 @@ INSTALLED_APPS = [
     "notifications",
     "customers",
     "reports",
+    "services",
+    "shop",
 ]
 
 AUTH_USER_MODEL = "accounts.User"
@@ -164,6 +166,9 @@ CORS_ALLOW_HEADERS = (*default_headers, "idempotency-key")
 CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
 
+# BSV1.1 (CR16): the Services module is hidden (404) until this is switched on. Default off.
+SERVICES_ENABLED = env.bool("SERVICES_ENABLED", default=False)
+
 # B14.9 (CR7): branch stock comes from warehouse assignments. A CSV opening balance AT A BRANCH has no
 # warehouse source, so new ones are refused (400 on `location_id`) unless this is switched on for a
 # controlled go-live load.
@@ -178,6 +183,8 @@ THROTTLE_RATES = {
     "auth": env("THROTTLE_AUTH", default="20/min"),
     "writes": env("THROTTLE_WRITES", default="240/min"),
     "public": env("THROTTLE_PUBLIC", default="60/min"),
+    # BST1.2: a request with a valid X-Api-Key (the storefront server) is counted per key at this rate
+    "public_key": env("THROTTLE_PUBLIC_KEY", default="600/min"),
     "reads": env("THROTTLE_READS", default="60/min"),
     "public_miss": env(
         "THROTTLE_PUBLIC_MISS", default="10/min"
@@ -205,7 +212,7 @@ REST_FRAMEWORK = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "Payless4Laptops Inventory API",
     "DESCRIPTION": "Inventory & warehouse system. The OpenAPI contract is the frontend's only link.",
-    "VERSION": "1.4.0",
+    "VERSION": "1.11.0",
     "SERVE_INCLUDE_SCHEMA": False,
     "ENUM_NAME_OVERRIDES": {
         "BranchTypeEnum": "branches.models.LocationKind",
@@ -225,6 +232,10 @@ SPECTACULAR_SETTINGS = {
         "PriceRequestStatusEnum": "inventory.models.PriceRequestStatus",
         "ShareStatusEnum": "sales.share_views.SHARE_STATUS_CHOICES",
         "PriceWindowStatusEnum": "inventory.price_views.WINDOW_STATUS_CHOICES",
+        "ServiceJobStatusEnum": "services.api_serializers.JOB_STATUS",
+        "ServiceTimelineKindEnum": "services.models.TimelineKind",
+        "CmsKindEnum": "shop.cms_views.KINDS",
+        "CmsStatusEnum": "shop.models.CmsStatus",
     },
 }
 

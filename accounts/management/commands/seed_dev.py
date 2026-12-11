@@ -20,6 +20,7 @@ from django.db import transaction
 from accounts.models import User, UserStatus
 from accounts.services import create_user
 from branches.models import Location, LocationKind
+from inventory.category_services import ensure_locked_attributes
 from inventory.models import (
     Attribute,
     Category,
@@ -125,6 +126,7 @@ class Command(BaseCommand):
             category, _ = Category.objects.get_or_create(
                 internal_key=spec["internal_key"], defaults={"name": spec["name"], "display_order": order}
             )
+            ensure_locked_attributes(category)  # B18.1: Name and Brand come with every category
             for position, attr in enumerate(spec["attributes"], start=1):
                 Attribute.objects.get_or_create(
                     category=category,
@@ -151,7 +153,10 @@ class Command(BaseCommand):
                 defaults={
                     "name": row["name"],
                     "category": categories[row["category"]],
-                    "dynamic_attributes": {"brand": row["brand"]},  # an ordinary attribute (B14.3)
+                    "dynamic_attributes": {
+                        "name": row["name"],
+                        "brand": row["brand"],
+                    },  # locked attributes (B18.1)
                     "status": ItemStatus.ACTIVE,
                 },
             )

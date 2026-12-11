@@ -24,6 +24,12 @@ APPEND_ONLY_TABLES = [
     "warehouse_adjustmentrequestline",
     "warehouse_adjustmentdecision",
     "reports_generatedreport",
+    "services_servicepayment",
+    "services_vendorpayment",
+    "services_vendorpaymentallocation",
+    "services_serviceinvoice",
+    "services_servicetimelineentry",
+    "shop_cmsrevision",
 ]
 
 

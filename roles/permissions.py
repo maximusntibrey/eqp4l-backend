@@ -71,6 +71,13 @@ ACTIONS = [
     "shop.orders.fulfil",  # enter or scan an order code, mark ready, collected, refuse: own branch only
     "shop.reports.view",  # online sales, abandoned orders, refunds
     "shop.settings.manage",  # pickup per branch, hours, reservation windows, contacts
+    # CR16 (BSV1.1, PERMISSION_TABLE section D): the Services module. Branch rules: Branch Admin and Front
+    # Staff act in their own branch only; Super Admin and Warehouse Admin in every branch.
+    "services.view",  # read customers, service types, jobs
+    "services.manage",  # create customers and jobs, edit a job, move it through its states
+    "services.assign",  # assign or change the provider (technician or vendor) of a job
+    "services.catalog.manage",  # create and edit service types (SA, WA)
+    "services.settings.manage",  # tolerance, tax, deposit, verbal threshold, abandoned days (SA)
 ]
 
 _EVERYONE = {
@@ -110,6 +117,10 @@ ROLE_ACTIONS: dict[str, frozenset[str]] = {
             "price_requests.view",
             "customers.view",
             "customers.edit",
+            "services.view",
+            "services.manage",
+            "services.assign",
+            "services.catalog.manage",
         }
     ),
     # The warehouse side of WA across every warehouse (owner 2026-11-30 D10, signed 2026-12-01 OQ-52; see
@@ -149,6 +160,9 @@ ROLE_ACTIONS: dict[str, frozenset[str]] = {
             "adjustments.request",  # M27: own branch
             "adjustments.approve",  # M28: own branch, not their own request
             "shop.orders.fulfil",  # CR17: the own branch's pickup orders only (can_act_in)
+            "services.view",  # CR16: own branch's jobs only
+            "services.manage",
+            "services.assign",
         }  # own branch (OQ-5)
     ),
     # CR17: shop.* only, plus its own notifications. No stock, cost, user, transfer, POS action or location.
@@ -174,6 +188,8 @@ ROLE_ACTIONS: dict[str, frozenset[str]] = {
             "customers.view",
             "adjustments.request",  # M27: the working branch (OQ-78)
             "shop.orders.fulfil",  # CR17: the working branch's pickup orders only (can_act_in)
+            "services.view",  # CR16: the working branch's jobs only
+            "services.manage",
         }
     ),
 }
