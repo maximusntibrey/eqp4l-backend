@@ -204,7 +204,12 @@ def cycles(s: Smoke) -> None:
         s.call("GET", f"/api/v1/categories/{category['id']}/")
     if "items.manage" in permissions and category:
         # Name and Brand are locked, required attributes of every category (B18.1)
-        values = {"name": f"Smoke item {tag}", "brand": "Smoke"}
+        # older deployed code has no such attributes: send each only when the category has it
+        values = {}
+        if first(category.get("attributes", []), internal_key="name"):
+            values["name"] = f"Smoke item {tag}"
+        if first(category.get("attributes", []), internal_key="brand"):
+            values["brand"] = "Smoke"
         if first(category.get("attributes", []), internal_key="note"):
             values["note"] = f"smoke {tag}"
         status, item = s.call(
