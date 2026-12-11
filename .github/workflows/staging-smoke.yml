@@ -4,6 +4,10 @@ name: Staging smoke
 # creator railway-app[bot]) and posts deployment_status events (in_progress, then success or failure).
 # Never point this at production: the smoke writes real rows.
 on:
+  push:
+    # registers the workflow so workflow_dispatch works from a branch; runs when this file changes
+    branches: ["sprint/**", develop, main]
+    paths: [".github/workflows/staging-smoke.yml"]
   deployment_status:
   workflow_dispatch:
 
@@ -18,7 +22,7 @@ jobs:
   smoke:
     # Manual runs always go; deployment events only for a successful Railway STAGING deploy.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'workflow_dispatch' || github.event_name == 'push' ||
       (github.event.deployment_status.state == 'success' &&
        github.event.deployment.creator.login == 'railway-app[bot]' &&
        github.event.deployment_status.environment == 'EQuanz-Inventory / staging')
