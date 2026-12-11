@@ -132,6 +132,8 @@ Set in the repo (Settings, Secrets and variables, Actions). Owner action; the wo
 | `STAGING_SMOKE_LOGIN` | variable | login id of a dedicated staging test user, for example `WA-0001`, with no forced password change pending |
 | `STAGING_SMOKE_PASSWORD` | secret | that user's password |
 
+Configured 2026-12-11 (owner go-ahead): the staging smoke user is `USR-0001` (Front Staff, active, no forced password change, created through the app's `create_user` service with audit rows; staging only). Its password is only in the `STAGING_SMOKE_PASSWORD` secret. Staging had no branches at that date, so the Front Staff smoke covers read paths and the 403 checks, not branch write cycles. First green runs: 48829418612 (push) and 48829514605 (workflow_dispatch). The workflow also triggers on a push that changes its own file, which registers it so `workflow_dispatch` works from a branch.
+
 The smoke creates and deactivates real rows (draft item, user, branch, receipt, dispatch, sale), so use staging only. `scripts/staging-smoke.ps1` stays the local Docker staging check (localhost only).
 
 ## Proxy count and rate limits
