@@ -122,6 +122,55 @@ Planning view, not part of the published contract. **BUILT** = the operation exi
 
 ## Changelog
 
+### 1.11.0 (BST5.1, CR17; additive)
+
+- New staff routes under `/cms/blocks/` (list, create, read, edit, publish or schedule, unpublish, image upload, alt text, remove image, rollback, preview link, revisions), all `shop.content.manage` (Super Admin and Website Admin). Six kinds of block: banner, slide, promo, announcement, collection, page. Alt text is required whenever there is a picture; uploads are checked by content (JPEG, PNG, WebP, 5 MB). Every content change makes a revision and an audit row; edits carry the block's `version` (409 `version_conflict`). No delete: unpublish.
+- New public routes `GET /public/content/` (everything live now: published and inside its schedule window), `GET /public/pages/{slug}/` and `GET /public/preview/{token}/` (a draft via its secret 24-hour link, never cached). Collections show only published, priced items with the maximum price. Same optional `X-Api-Key`, limits and ETag caching as the rest of the public API (BST1.2).
+- New tables (`shop.0002`, additive, local only until the owner approves the release): content blocks, collection items and append-only revisions. No existing path or field changed.
+
+### 1.10.0 (BSV1.3, CR16; additive)
+
+- New `GET/POST /service-jobs/`, `GET/PATCH /service-jobs/{id}/` and `POST /service-jobs/{id}/transition/`. Jobs are numbered SJ-0001 in order, scoped to the branch (out of scope is 404), with an optimistic `version` on every change (409 `version_conflict`) and a timeline of who did what.
+- The transition endpoint is the only way a status moves. Answers in order: 404, 409 `version_conflict`, 409 `invalid_status_transition`, 403, 400, 409 `transition_blocked` (a guard failed). Moves, guards and which role may take each are in docs/SERVICES_MODULE_PLAN.md section 4; Front Staff may take received to diagnosing, diagnosing to quoted, quoted to approved or declined, back to quoted from in_progress or at_vendor, and collect.
+- Guards that read quotes, payments, parts and vendor handoffs are in place and tested with fixture rows; the endpoints that write those rows arrive with BSV1.4 (quotes), BSV1.5 (payments), BSV1.6 (parts) and BSV2.1 (vendors), so a job cannot get past `diagnosing` through the API alone until BSV1.4.
+- A job never carries cost or margin; `charge`, `paid_total` and `balance` are customer money derived from the ledgers. All of it answers 404 while `SERVICES_ENABLED` is off. No existing path or field changed.
+
+### 1.9.0 (BSV1.2, CR16; additive)
+
+- New `GET/POST /service-customers/` and `GET/PATCH /service-customers/{id}/`: the shared sales customer record (one person, one history) plus address, notes and archive flag. A known phone is 409 `duplicate_phone` naming the existing reference; `use_existing: true` links it to the branch. BA and FS see only customers registered or served at their branch or with a sale there; others are 404. No delete: archive and restore are SA and WA.
+- New `GET/POST /service-types/` and `GET/PATCH /service-types/{id}/`: the catalogue (seeded with Repair, Installation, Diagnostics, Data transfer, Upgrade, Cleaning, Other). SA and WA manage; everyone with services reads. No delete.
+- All of it answers 404 while `SERVICES_ENABLED` is off. No existing path or field changed.
+
+### 1.8.0 (BST1.2, CR17; additive, owner approved in principle 2026-12-08)
+
+- The publish rule is settled (B14.17): an item is public when it is Active, has a price and is switched on online. The switch is `PATCH /online-items/{id}/` (Super Admin and Website Admin, `shop.catalogue.publish`); the item form still refuses `show_on_website`. New `GET /online-items/`, `GET /online-items/{id}/` (staff view: publish state, SEO title and description, featured, base maximum price; never cost, stock or minimum).
+- New public routes `GET /public/categories/`, `GET /public/branches/`, `GET /public/items/{id}/` (detail with `availability` per branch and each branch's maximum price; an unpublished item is the same 404 as a missing one). `PublicItem` (the list row) gains `availability` (`in_stock`, `few`, `out_of_stock`) and `featured`; the list takes `featured=true`. Never a minimum, cost or quantity.
+- Hashed API keys: `GET/POST /api-keys/`, `POST /api-keys/{id}/revoke/` (`shop.settings.manage`). The key is shown once; only its SHA-256 hash is stored. Public requests may send `X-Api-Key`: no key keeps the open per-address limit (60/min), a valid key is counted per key (default 600/min, or the key's own `rate_limit`), a wrong or revoked key is 401 `invalid_api_key`.
+- Caching: public answers carry `Cache-Control: public, max-age=30, stale-while-revalidate=60` and an `ETag`; `If-None-Match` gets 304. Errors are never cached. The new tables (`shop.0001`, additive, local only until the owner approves the release) are `ItemOnline` and `ApiKey`; no existing table changed.
+- A frontend or the storefront syncs deliberately (sync-contract step).
+
+### 1.7.0 (BSV1.1, CR16; additive, ERD and migration approach owner approved 2026-12-08)
+
+- New `GET/PATCH /service-settings/` (tag `services`): the settings row and `enabled`, the feature flag `SERVICES_ENABLED` (environment, default off). While the flag is off every services operation (all added after this one) answers 404 `not_found`; the settings read still answers, so a screen can tell. PATCH is Super Admin only and audited.
+- `ActionPermission` gains `services.view`, `services.manage`, `services.assign`, `services.catalog.manage` and `services.settings.manage` (PERMISSION_TABLE section D). Super Admin holds all; Warehouse Admin all but settings; Branch Admin view, manage and assign (own branch); Front Staff view and manage (working branch); central_warehouse and Website Admin none.
+- New schemas `ServiceSettings`, `ServiceSettingsUpdate`, `ServiceJobStatus`, `ServiceProviderType`, `ServicePriority`, `ServiceQuoteState`, `ServicePaymentKind`. No existing path or field changed.
+- New tables are in the services app (migration `services.0001`, additive, local only until the owner approves the release): jobs, quotes and lines, parts, vendors and handoffs, costs, customer and vendor payments, invoices, timeline, counters, settings.
+
+### 1.6.0 (B18.1, CR18; additive, flagged: the item form now needs two values; owner approved 2026-12-08)
+
+- Name and Brand are built-in, locked, required attributes of EVERY category. `Attribute` gains the required `is_locked` and `locked_role` (`name`, `brand` or null). Every new category carries them first (keys `name` and `brand`, text, required, active); the data migration `inventory.0024` adds them to existing categories (local only until the owner approves the release). A locked attribute refuses a change that weakens it (400 on `name`, `required`, `is_active` or `options`; `internal_key` and `data_type` were already fixed); a user attribute named Name or Brand, or keyed `name` or `brand`, is 409.
+- The item name is the typed Name: `POST /items/` needs `dynamic_attributes.name` and `dynamic_attributes.brand` (blank is 400 on `dynamic_attributes.name` or `.brand`); a PATCH that sends `dynamic_attributes` must carry both. `Item.name` is `dynamic_attributes.name`; `Item` gains `brand` (nullable) and `display_name` (Brand + Name, "Dell Latitude 5420", brand not repeated). The system-made name (B13.21) is gone; a top-level `name` is still refused, with a new hint. Existing items keep their names (backfilled into `dynamic_attributes.name`); items with no brand stay without one.
+- CSV: `name` and `brand` columns return (B14.10 dropped them): both are needed for a new item, in the review (`to_fix` per field, also when the column is missing) and in the strict import; a stock row for an existing SKU needs neither. They are no longer listed in `ignored_columns`.
+- A frontend syncs deliberately (F18.2): item and category screens, CSV review tables and fix cards show Name and Brand.
+
+### 1.5.0 (B17.6, CR15; additive, owner approved 2026-12-08)
+
+- New `/locations/` family (`GET/POST /locations/`, `GET/PATCH /locations/{id}/`, `POST .../deactivate/`, `POST .../activate/`; operation ids `locations*`, tag `locations`): the same operations, permissions and answers as the `/branches/` family, which stays. A warehouse is no longer called a branch in the new names.
+- `Branch` (every location row, also a dispatch's `origin` and `destination` and `working_branch`) gains the required `location_type` (same value as `branch_type` and `kind`). Create and edit bodies accept `location_type` as an alias of `branch_type` (both given must agree, else 400 on `location_type`; the create type stays required). The list takes the filter `location_type` beside `kind` and `branch_type`.
+- `ActivityEvent` gains `location_id` and `location_name` (same values as `branch_id` and `branch_name`); the activity log and its export take `location_id` as an alias of `branch_id`. `BranchAvailability` gains `location_id` and `location_name`.
+- `/auth/me/` menu: the Super Admin entry with key `branches` now reads "Branches and warehouses" (key and path `/branches` unchanged).
+- Not renamed (branch-only rows, where `branch_*` is correct): price overrides, promotions and price requests, branch adjustments, the warehouse summary assignments, the branch reconciliation, sales and reports. Old names are removed only at a sprint boundary after the frontend moves (F17.5).
+
 ### 1.4.0 (CR10 follow-up, B17.2; additive)
 
 - `ItemImportReview` (and so `ItemImportConfirmReport`) gains the required array `ignored_columns` (strings; always `[]` on a confirm). `POST /item-imports/review/` no longer answers 400 for unknown or missing columns: unknown columns are dropped from the cells and listed (a legacy `brand`, `name`, `selling_price` column carries its hint in brackets); a missing `category`, `opening_quantity` or `unit_cost` column puts an empty cell and a per-field message on every affected row in `to_fix`. Still 400: encoding, size, no rows, repeated columns, no header. `POST /item-imports/` is unchanged and stays strict. `POST /item-imports/confirm/` accepts the `_extra` marker the review may return in a row's cells (it is dropped). A strict client must accept the new field.

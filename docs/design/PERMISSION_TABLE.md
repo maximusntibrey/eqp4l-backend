@@ -306,3 +306,15 @@ New role **Website Admin** (`website_admin`, WSA): `shop.*` actions and its own 
 | S6 | Online reports | Y | Y | N | N | N | N | `shop.reports.view` |
 | S7 | Store settings | Y | Y | N | N | N | N | `shop.settings.manage` |
 
+
+## D. Services module (CR16, BSV1.1)
+
+Source: docs/SERVICES_MODULE_PLAN.md section 6. The module is hidden behind `SERVICES_ENABLED` (default off): while it is off every services operation except the settings read answers 404. Branch rules: Branch Admin and Front Staff act in their own branch only (Front Staff the working branch); Super Admin and Warehouse Admin in every branch; a record in another branch is 404. `central_warehouse` and Website Admin hold none. Status: **Encoded** from BSV1.1; later steps (quotes, payments, parts, vendors, cost serializers, BSV1.4 to BSV1.7 and Release B) add their own rows here. Questions for the owner: see tasks.md OQ-BSV1-1 to OQ-BSV1-5.
+
+| # | Action | SA | WA | BA | FS | CW | WSA | Code |
+|---|---|---|---|---|---|---|---|---|
+| V1 | Read customers, service types, jobs, settings | Y | Y | own branch | own working branch | N | N | `services.view` |
+| V2 | Create customers and jobs; edit a job; move a job through its states (which transitions each role may take is in the state machine, plan section 4) | Y | Y | own branch | own working branch | N | N | `services.manage` |
+| V3 | Assign or change the provider (technician or vendor) of a job | Y | Y | own branch | N | N | N | `services.assign` |
+| V4 | Create and edit service types | Y | Y | N | N | N | N | `services.catalog.manage` |
+| V5 | Change Services settings (tolerance, tax, deposit, verbal threshold, abandoned days) | Y | N | N | N | N | N | `services.settings.manage` |

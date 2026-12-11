@@ -1,13 +1,20 @@
 openapi: 3.0.3
 info:
   title: Payless4Laptops Inventory API
-  version: 1.4.0
+  version: 1.11.0
   description: |
     Contract-first API for Sprint 1 (B1.3). Published before the code; from B2 onward the
     drf-spectacular generated schema must match this file. Changes need owner approval.
+    v1.11.0 (BST5.1, CR17, additive: store CMS (banners, slides, promos, announcement bar, collections, pages) with schedule, preview, image upload and rollback; see the changelog)
+    v1.10.0 (BSV1.3, CR16, additive: service jobs, the state machine and its single transition endpoint; see the changelog)
+    v1.9.0 (BSV1.2, CR16, additive: service customers and the service type catalogue; see the changelog)
+    v1.8.0 (BST1.2, CR17, additive: publish-online flag and fields, public categories, branches and product detail, three-state availability, hashed API keys; see the changelog)
+    v1.7.0 (BSV1.1, CR16, additive: Services settings and the `SERVICES_ENABLED` flag, five `services.*` actions, job and quote state enums; see the changelog)
     v0.1.2 (owner-approved 2026-11-24): see the changelog in docs/api/README.md.
     v0.9.0 (owner-approved 2026-11-30): generic categories and attributes (CR1), see the changelog.
     v0.10.0 (B14.22, Sprint 3 amendment): customers (CR5c), actual sale price and needs_minimum (CR8), see the changelog.
+    v1.6.0 (B18.1, CR18, additive and flagged): Name and Brand are built-in, locked, required attributes of every category (`is_locked`, `locked_role` on `Attribute`); the item name is the typed Name (`dynamic_attributes.name`), `brand` and `display_name` on `Item`; CSV `name` and `brand` columns return; see the changelog.
+    v1.5.0 (B17.6, CR15, additive): `/locations/` beside `/branches/`, `location_type`, `location_id` and `location_name` beside the branch names on location-shaped rows, menu label "Branches and warehouses"; see the changelog.
     v1.4.0 (CR10 follow-up, additive): `ignored_columns` on the import review and confirm reports; the review no longer refuses a file for unknown or missing columns; see the changelog.
     v1.3.0 (BST1.1, CR17, additive and flagged): role `website_admin` (RoleCode) and seven `shop.*` actions (ActionPermission); no new path or field, see the changelog.
     v1.2.0 (Sprint 4 Day 17, additive and flagged): category create takes name plus attributes only (CR11), WA-/BA- login IDs (CR13), role assignment rules (CR14), CSV import review and confirm (CR10); see the changelog.
@@ -52,6 +59,7 @@ tags:
   - name: auth
   - name: working-branch
   - name: branches
+  - name: locations
   - name: users
   - name: dashboard
   - name: items
@@ -61,6 +69,8 @@ tags:
   - name: dispatches
   - name: sales
   - name: customers
+  - name: store
+  - name: services
   - name: imports
   - name: activity
   - name: shortfalls
@@ -260,6 +270,7 @@ paths:
         - {$ref: '#/components/parameters/PageSize'}
         - {name: kind, in: query, schema: {type: string, enum: [branch, warehouse]}}
         - {name: branch_type, in: query, description: 'Same filter as `kind`; when both are given, both apply.', schema: {type: string, enum: [branch, warehouse]}}
+        - {name: location_type, in: query, description: 'B17.6: same filter as `kind` and `branch_type`.', schema: {type: string, enum: [branch, warehouse]}}
         - {name: is_active, in: query, schema: {type: boolean}}
         - {$ref: '#/components/parameters/BranchFilter'}
       responses:
@@ -365,6 +376,140 @@ paths:
       tags: [branches]
       operationId: branchesActivate
       summary: Activate a deactivated branch
+      x-permission: SA (table row 11)
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '200':
+          description: Activated.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Branch'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+
+  /api/v1/locations/:
+    get:
+      tags: [locations]
+      operationId: locationsList
+      summary: List locations (branches and warehouses; same as `/branches/`)
+      description: B17.6 (CR15, additive). Exactly the operation `/branches/` offers under the old name; both paths stay. Only SA may filter on `is_active=false`; everyone else always gets active ones.
+      x-permission: any logged-in user (table row 12)
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+        - {name: kind, in: query, schema: {type: string, enum: [branch, warehouse]}}
+        - {name: branch_type, in: query, description: 'Same filter as `kind`; when both are given, both apply.', schema: {type: string, enum: [branch, warehouse]}}
+        - {name: location_type, in: query, description: 'B17.6: same filter as `kind` and `branch_type`.', schema: {type: string, enum: [branch, warehouse]}}
+        - {name: is_active, in: query, schema: {type: boolean}}
+        - {$ref: '#/components/parameters/BranchFilter'}
+      responses:
+        '200':
+          description: Page of locations.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - type: object
+                    properties:
+                      results:
+                        type: array
+                        items: {$ref: '#/components/schemas/Branch'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+    post:
+      tags: [locations]
+      operationId: locationsCreate
+      summary: Create a location (branch or warehouse)
+      description: |
+        `branch_type` is required (v0.7.0): missing or unknown is 400 on `branch_type`. Several warehouses may exist.
+      x-permission: SA (table row 11)
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BranchCreate'}
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Branch'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/locations/{id}/:
+    parameters:
+      - {$ref: '#/components/parameters/Id'}
+    get:
+      tags: [locations]
+      operationId: locationsRead
+      summary: Read one location
+      x-permission: any logged-in user (table row 12)
+      responses:
+        '200':
+          description: The location.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Branch'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    patch:
+      tags: [locations]
+      operationId: locationsUpdate
+      summary: Edit a location
+      x-permission: SA (table row 11)
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BranchWrite'}
+      responses:
+        '200':
+          description: Updated.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Branch'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/locations/{id}/deactivate/:
+    post:
+      tags: [locations]
+      operationId: locationsDeactivate
+      summary: Deactivate a location (history kept)
+      description: The last active warehouse cannot be deactivated (409).
+      x-permission: SA (table row 11)
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '200':
+          description: Deactivated.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Branch'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/locations/{id}/activate/:
+    post:
+      tags: [locations]
+      operationId: locationsActivate
+      summary: Activate a deactivated location
       x-permission: SA (table row 11)
       parameters:
         - {$ref: '#/components/parameters/Id'}
@@ -1491,6 +1636,8 @@ paths:
         schema:
           type: string
         description: Filter on a searchable attribute.
+      - {name: featured, in: query, schema: {type: string, enum: ['true']}, description: Only items marked featured online (BST1.2).}
+      - {name: X-Api-Key, in: header, required: false, schema: {type: string}, description: 'BST1.2: the storefront''s API key; a valid key is counted per key, a wrong or revoked one is 401.'}
       - name: branch_id
         in: query
         schema:
@@ -1523,6 +1670,8 @@ paths:
                 $ref: '#/components/schemas/PaginatedPublicItemList'
         '400':
           $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/TooManyRequests'
   /api/v1/sales/{id}/receipts/:
@@ -2522,6 +2671,7 @@ paths:
         - {$ref: '#/components/parameters/PageSize'}
         - {name: user_id, in: query, schema: {type: integer, minimum: 1}}
         - {name: branch_id, in: query, schema: {type: integer, minimum: 1}}
+        - {name: location_id, in: query, description: 'B17.6: alias of `branch_id`.', schema: {type: integer, minimum: 1}}
         - {name: action, in: query, schema: {type: string, maxLength: 60}}
         - {name: role, in: query, schema: {type: string, enum: [super_admin, warehouse_admin, central_warehouse, branch_admin, front_staff, website_admin]}}
         - {name: target_type, in: query, schema: {type: string, maxLength: 40}}
@@ -2561,6 +2711,7 @@ paths:
       parameters:
         - {name: user_id, in: query, schema: {type: integer, minimum: 1}}
         - {name: branch_id, in: query, schema: {type: integer, minimum: 1}}
+        - {name: location_id, in: query, description: 'B17.6: alias of `branch_id`.', schema: {type: integer, minimum: 1}}
         - {name: action, in: query, schema: {type: string, maxLength: 60}}
         - {name: role, in: query, schema: {type: string, enum: [super_admin, warehouse_admin, central_warehouse, branch_admin, front_staff, website_admin]}}
         - {name: target_type, in: query, schema: {type: string, maxLength: 40}}
@@ -2917,6 +3068,974 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
 
+  /api/v1/service-settings/:
+    get:
+      tags: [services]
+      operationId: serviceSettingsRetrieve
+      summary: Read the Services settings and whether the module is switched on
+      description: |
+        BSV1.1 (CR16, additive). Answers even while the module is off: `enabled` is the feature flag
+        `SERVICES_ENABLED` (default off). While it is off every other services operation answers 404 `not_found`
+        and nothing else in the system changes. Roles without `services.view` (central_warehouse, Website Admin)
+        are 403.
+      x-permission: SA, WA, BA, FS (matrix V1, services.view)
+      responses:
+        '200':
+          description: The settings row (created with its defaults on first read).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceSettings'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    patch:
+      tags: [services]
+      operationId: serviceSettingsUpdate
+      summary: Change Services settings
+      description: Super Admin only. Send at least one field. Every change is audited with the old and new values (`service_setting_changed`). 404 while the module is off.
+      x-permission: SA (matrix V5, services.settings.manage)
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceSettingsUpdate'}
+      responses:
+        '200':
+          description: The updated settings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceSettings'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/public/categories/:
+    get:
+      tags: [public]
+      operationId: publicCategoriesList
+      summary: Public categories that hold at least one published item
+      description: BST1.2 (CR17). Never lists a category whose items are all unpublished. `item_count` counts published items, not stock.
+      x-permission: public
+      security: []
+      parameters:
+        - {name: X-Api-Key, in: header, required: false, schema: {type: string}, description: The storefront's API key. Without it the per-address limit applies; with it the key's own limit.}
+      responses:
+        '200':
+          description: The answer. Cacheable (`Cache-Control`, `ETag`); a matching `If-None-Match` gets 304 with no body.
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/PublicCategoryWithCount'}}
+        '304': {description: Not modified (the caller's `If-None-Match` matches).}
+        '401':
+          description: The `X-Api-Key` is wrong or revoked (`invalid_api_key`). No key at all is allowed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /api/v1/public/branches/:
+    get:
+      tags: [public]
+      operationId: publicBranchesList
+      summary: Public branches (pickup locations)
+      description: BST1.2 (CR17). Active branches only, never a warehouse.
+      x-permission: public
+      security: []
+      parameters:
+        - {name: X-Api-Key, in: header, required: false, schema: {type: string}, description: The storefront's API key. Without it the per-address limit applies; with it the key's own limit.}
+      responses:
+        '200':
+          description: The answer. Cacheable (`Cache-Control`, `ETag`); a matching `If-None-Match` gets 304 with no body.
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/PublicBranch'}}
+        '304': {description: Not modified (the caller's `If-None-Match` matches).}
+        '401':
+          description: The `X-Api-Key` is wrong or revoked (`invalid_api_key`). No key at all is allowed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /api/v1/public/items/{id}/:
+    get:
+      tags: [public]
+      operationId: publicItemRetrieve
+      summary: Public product detail with three-state availability per branch
+      description: BST1.2 (CR17). An item that is not published, not Active or has no price is the same 404 as one that does not exist. `max_price` is the base maximum; each branch row carries that branch's maximum. Never the minimum, cost or a quantity.
+      x-permission: public
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: X-Api-Key, in: header, required: false, schema: {type: string}, description: The storefront's API key. Without it the per-address limit applies; with it the key's own limit.}
+      responses:
+        '200':
+          description: The answer. Cacheable (`Cache-Control`, `ETag`); a matching `If-None-Match` gets 304 with no body.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublicItemDetail'}
+        '304': {description: Not modified (the caller's `If-None-Match` matches).}
+        '401':
+          description: The `X-Api-Key` is wrong or revoked (`invalid_api_key`). No key at all is allowed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /api/v1/online-items/:
+    get:
+      tags: [store]
+      operationId: onlineItemsList
+      summary: The online catalogue for staff (publish state, online fields, base maximum price)
+      description: BST1.2 (CR17). Super Admin and Website Admin. Filters `published` (true or false) and `q`. Price is read-only; never cost, stock or the minimum.
+      x-permission: SA (matrix S2, shop.catalogue.publish; Website Admin holds it too)
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+        - {name: published, in: query, schema: {type: string, enum: ['true', 'false']}}
+        - {name: q, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: Page of items.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, page, page_size, next, previous, results]
+                properties:
+                  count: {type: integer}
+                  page: {type: integer}
+                  page_size: {type: integer}
+                  next: {type: string, nullable: true}
+                  previous: {type: string, nullable: true}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/OnlineItem'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/online-items/{id}/:
+    get:
+      tags: [store]
+      operationId: onlineItemRetrieve
+      summary: One item's online state
+      description: BST1.2 (CR17).
+      x-permission: SA (matrix S2, shop.catalogue.publish; Website Admin holds it too)
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+      responses:
+        '200':
+          description: The item's online state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OnlineItem'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    patch:
+      tags: [store]
+      operationId: onlineItemUpdate
+      summary: Publish or unpublish an item online and edit its online fields
+      description: BST1.2 (CR17). This is the ONLY way to change the publish flag (the item form refuses it). Publishing needs an Active item with a price, else 409 `item_not_publishable`. Audited (`item_published_online`, `item_unpublished_online`, `item_online_fields_changed`).
+      x-permission: SA (matrix S2, shop.catalogue.publish; Website Admin holds it too)
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OnlineItemUpdate'}
+      responses:
+        '200':
+          description: The item's online state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OnlineItem'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/api-keys/:
+    get:
+      tags: [store]
+      operationId: apiKeysList
+      summary: List API keys (never the key itself)
+      description: BST1.2 (CR17). Only a short prefix of each key is shown; the key is stored as a hash.
+      x-permission: SA (matrix S7, shop.settings.manage; Website Admin holds it too)
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+      responses:
+        '200':
+          description: Page of keys.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, page, page_size, next, previous, results]
+                properties:
+                  count: {type: integer}
+                  page: {type: integer}
+                  page_size: {type: integer}
+                  next: {type: string, nullable: true}
+                  previous: {type: string, nullable: true}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/ApiKey'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    post:
+      tags: [store]
+      operationId: apiKeyCreate
+      summary: Create an API key for the storefront
+      description: BST1.2 (CR17). The key is in the answer ONCE (and again on a retry with the same Idempotency-Key); only its SHA-256 hash is stored. Send it in the `X-Api-Key` header on public requests.
+      x-permission: SA (matrix S7, shop.settings.manage; Website Admin holds it too)
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ApiKeyCreate'}
+      responses:
+        '201':
+          description: The new key, with its secret shown once.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiKeyCreated'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/api-keys/{id}/revoke/:
+    post:
+      tags: [store]
+      operationId: apiKeyRevoke
+      summary: Revoke an API key
+      description: BST1.2 (CR17). A revoked key answers 401 `invalid_api_key` from then on. Revoking twice is 409.
+      x-permission: SA (matrix S7, shop.settings.manage; Website Admin holds it too)
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '200':
+          description: The revoked key.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiKey'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/service-customers/:
+    get:
+      tags: [services]
+      operationId: serviceCustomersList
+      summary: List service customers
+      description: BSV1.2 (CR16). The shared sales customer record plus address, notes and the archive flag. SA and WA see all; BA and FS only customers registered or served at their branch or with a sale there. `archived` is `false` (default), `true` or `all`. 404 while the module is off.
+      x-permission: SA, WA, BA own branch, FS own working branch (matrix V1, services.view)
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+        - {name: search, in: query, schema: {type: string}}
+        - {name: archived, in: query, schema: {type: string, enum: ['false', 'true', 'all']}}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, page, page_size, next, previous, results]
+                properties:
+                  count: {type: integer}
+                  page: {type: integer}
+                  page_size: {type: integer}
+                  next: {type: string, nullable: true}
+                  previous: {type: string, nullable: true}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/ServiceCustomer'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    post:
+      tags: [services]
+      operationId: serviceCustomerCreate
+      summary: Register a service customer
+      description: 'BSV1.2. The phone number is the identity. A known phone is 409 `duplicate_phone` (the message names the existing customer''s reference); send `use_existing: true` to link that customer to your branch (200). An archived customer is 409 `customer_archived`.'
+      x-permission: SA, WA, BA own branch, FS own working branch (matrix V2, services.manage)
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceCustomerCreate'}
+      responses:
+        '201':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceCustomer'
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/service-customers/{id}/:
+    get:
+      tags: [services]
+      operationId: serviceCustomerRetrieve
+      summary: Read a service customer
+      description: BSV1.2. Outside the caller's branch scope is 404.
+      x-permission: SA, WA, BA own branch, FS own working branch (matrix V1, services.view)
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceCustomer'
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    patch:
+      tags: [services]
+      operationId: serviceCustomerUpdate
+      summary: Edit a service customer
+      description: BSV1.2. `name`, `email` and `archived` need `customers.edit` (SA, WA); `address` and `notes` need `services.manage` and the customer in scope. The phone cannot be edited. There is no delete. Audited by field names only.
+      x-permission: SA, WA for name, email, archived; SA, WA, BA, FS in scope for address, notes (matrix V2, services.manage; M26, customers.edit)
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceCustomerUpdate'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceCustomer'
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/service-types/:
+    get:
+      tags: [services]
+      operationId: serviceTypesList
+      summary: List service types
+      description: BSV1.2. Filter `active`.
+      x-permission: SA, WA, BA own branch, FS own working branch (matrix V1, services.view)
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+        - {name: active, in: query, schema: {type: string, enum: ['true', 'false']}}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, page, page_size, next, previous, results]
+                properties:
+                  count: {type: integer}
+                  page: {type: integer}
+                  page_size: {type: integer}
+                  next: {type: string, nullable: true}
+                  previous: {type: string, nullable: true}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/ServiceType'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    post:
+      tags: [services]
+      operationId: serviceTypeCreate
+      summary: Create a service type
+      description: BSV1.2. Names are unique in any letter case (409). Suggested ranges are guidance only.
+      x-permission: SA, WA (matrix V4, services.catalog.manage)
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceTypeCreate'}
+      responses:
+        '201':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceType'
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/service-types/{id}/:
+    get:
+      tags: [services]
+      operationId: serviceTypeRetrieve
+      summary: Read a service type
+      description: BSV1.2.
+      x-permission: SA, WA, BA own branch, FS own working branch (matrix V1, services.view)
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceType'
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    patch:
+      tags: [services]
+      operationId: serviceTypeUpdate
+      summary: Edit or deactivate a service type
+      description: 'BSV1.2. No delete: set `is_active` false.'
+      x-permission: SA, WA (matrix V4, services.catalog.manage)
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceTypeUpdate'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceType'
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/service-jobs/:
+    get:
+      tags: [services]
+      operationId: serviceJobsList
+      summary: 'List service jobs'
+      description: 'BSV1.3 (CR16). Newest first. Branch staff see only their branch; a `location_id` filter cannot widen it. `open=true` hides closed jobs. `search` matches the SJ number, the device and the customer''s name or phone. 404 while the module is off.'
+      x-permission: 'SA, WA, BA own branch, FS own working branch (matrix V1, services.view)'
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+        - {name: status, in: query, schema: {$ref: '#/components/schemas/ServiceJobStatus'}}
+        - {name: provider_type, in: query, schema: {$ref: '#/components/schemas/ServiceProviderType'}}
+        - {name: priority, in: query, schema: {$ref: '#/components/schemas/ServicePriority'}}
+        - {name: vendor_id, in: query, schema: {type: integer}}
+        - {name: customer_id, in: query, schema: {type: integer}}
+        - {name: location_id, in: query, schema: {type: integer}}
+        - {name: open, in: query, schema: {type: string, enum: ['true', 'false']}}
+        - {name: search, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, page, page_size, next, previous, results]
+                properties:
+                  count: {type: integer}
+                  page: {type: integer}
+                  page_size: {type: integer}
+                  next: {type: string, nullable: true}
+                  previous: {type: string, nullable: true}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/ServiceJob'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    post:
+      tags: [services]
+      operationId: serviceJobCreate
+      summary: 'Receive a device: create a job'
+      description: 'BSV1.3. Numbered SJ-0001 in order, status `received`, version 1. The customer must be one the caller can see (register them first); Super Admin and Warehouse Admin name the branch with `location_id`, branch staff work in their own. A provider (technician or vendor) may be set here only by those who may assign (`services.assign`).'
+      x-permission: 'SA, WA, BA own branch, FS own working branch (matrix V2, services.manage)'
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceJobCreate'}
+      responses:
+        '201':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceJobDetail'
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/service-jobs/{id}/:
+    get:
+      tags: [services]
+      operationId: serviceJobRetrieve
+      summary: 'Read a job with its timeline'
+      description: 'BSV1.3. A job outside the caller''s branch is 404. `charge`, `paid_total` and `balance` are what the customer owes and has paid; the job never carries cost or margin here. `allowed_transitions` lists the moves this role may attempt (guards decide at the moment of the call).'
+      x-permission: 'SA, WA, BA own branch, FS own working branch (matrix V1, services.view)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceJobDetail'
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    patch:
+      tags: [services]
+      operationId: serviceJobUpdate
+      summary: 'Edit a job''s fields or its provider'
+      description: 'BSV1.3. `version` is required; a stale one is 409 `version_conflict`. A closed job is 409 `job_closed`. Changing the provider needs `services.assign`, a `provider_reason` when one was already set, and is blocked while the device is at a vendor or vendor money was paid for the job. There is no status here: use the transition endpoint.'
+      x-permission: 'SA, WA, BA, FS own branch for fields (matrix V2, services.manage); provider needs SA, WA, BA own branch (matrix V3, services.assign)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceJobUpdate'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceJobDetail'
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/service-jobs/{id}/transition/:
+    post:
+      tags: [services]
+      operationId: serviceJobTransition
+      summary: 'Move a job to another state'
+      description: 'BSV1.3. The ONLY way a status moves. Body: `target`, the job''s `version`, a `reason` and a `payload` of decisions that depend on the move. Order of answers: 404 out of scope; 409 `version_conflict`; 409 `invalid_status_transition` for a move the state machine does not have; 403 for a role that may not take it; 400 for a missing reason or payload; 409 `transition_blocked` when a guard fails (provider, quote, approval, deposit, device back from the vendor, balance, parts, money paid, waiting period). A refused move changes nothing. Payload keys by move: declined `diagnostic_fee` (none_due, charged, waived) and `waiver_reason`; approved to in_progress or at_vendor `override_deposit` (admin, with a reason); approved to at_vendor `expected_back_on`; ready `warranty_days`; collected `collector_name` and `override_balance` (admin, with a reason); cancelled `deposit_decision` (refunded, retained); abandoned `contact_notes`.'
+      x-permission: 'SA, WA, BA own branch, FS own working branch (matrix V2, services.manage); which moves each role may take is in the state table (plan section 4)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceTransition'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceJobDetail'
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/cms/blocks/:
+    get:
+      tags: [store]
+      operationId: cmsBlocksList
+      summary: 'List store content blocks'
+      description: 'BST5.1 (CR17). Banners, slider slides, promo blocks, the announcement bar, collections and static pages. `live_state` is draft, scheduled, live or expired.'
+      x-permission: 'SA (matrix S1, shop.content.manage; Website Admin holds it too)'
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+        - {name: kind, in: query, schema: {$ref: '#/components/schemas/CmsKind'}}
+        - {name: status, in: query, schema: {type: string, enum: [draft, published]}}
+        - {name: live_state, in: query, schema: {type: string, enum: [draft, scheduled, live, expired]}}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, page, page_size, next, previous, results]
+                properties:
+                  count: {type: integer}
+                  page: {type: integer}
+                  page_size: {type: integer}
+                  next: {type: string, nullable: true}
+                  previous: {type: string, nullable: true}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/CmsBlock'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    post:
+      tags: [store]
+      operationId: cmsBlockCreate
+      summary: 'Create a content block (as a draft)'
+      description: 'BST5.1. A page or collection needs a slug (unique per kind). Links are a store path or https only. Makes revision 1 and an audit row.'
+      x-permission: 'SA (matrix S1, shop.content.manage; Website Admin holds it too)'
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CmsBlockCreate'}
+      responses:
+        '201':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CmsBlock'
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/cms/blocks/{id}/:
+    get:
+      tags: [store]
+      operationId: cmsBlockRetrieve
+      summary: 'Read a content block'
+      description: 'BST5.1.'
+      x-permission: 'SA (matrix S1, shop.content.manage; Website Admin holds it too)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CmsBlock'
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    patch:
+      tags: [store]
+      operationId: cmsBlockUpdate
+      summary: 'Edit a content block'
+      description: 'BST5.1. `version` is required; a stale one is 409 `version_conflict`. Each change makes a revision. A published block cannot be edited into an incomplete one (409 `content_incomplete`). No delete: unpublish instead.'
+      x-permission: 'SA (matrix S1, shop.content.manage; Website Admin holds it too)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CmsBlockUpdate'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CmsBlock'
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/cms/blocks/{id}/publish/:
+    post:
+      tags: [store]
+      operationId: cmsBlockPublish
+      summary: 'Publish or schedule a content block'
+      description: 'BST5.1. With no dates it goes live now. A `starts_at` in the future schedules it; `ends_at` takes it down. An incomplete block is 409 `content_incomplete`.'
+      x-permission: 'SA (matrix S1, shop.content.manage; Website Admin holds it too)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CmsPublish'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CmsBlock'
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/cms/blocks/{id}/unpublish/:
+    post:
+      tags: [store]
+      operationId: cmsBlockUnpublish
+      summary: 'Take a content block down (back to draft)'
+      description: 'BST5.1.'
+      x-permission: 'SA (matrix S1, shop.content.manage; Website Admin holds it too)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CmsBlock'
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/cms/blocks/{id}/image/:
+    post:
+      tags: [store]
+      operationId: cmsBlockImageSet
+      summary: 'Upload the block''s picture'
+      description: 'BST5.1. JPEG, PNG or WebP by content, at most 5 MB (413 over); stored under a random name. `alt_text` is required.'
+      x-permission: 'SA (matrix S1, shop.content.manage; Website Admin holds it too)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: {$ref: '#/components/schemas/CmsImageUpload'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CmsBlock'
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    patch:
+      tags: [store]
+      operationId: cmsBlockAltTextSet
+      summary: 'Change the picture''s alt text'
+      description: 'BST5.1. Alt text cannot be blank; 409 when there is no picture.'
+      x-permission: 'SA (matrix S1, shop.content.manage; Website Admin holds it too)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CmsAlt'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CmsBlock'
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    delete:
+      tags: [store]
+      operationId: cmsBlockImageRemove
+      summary: 'Remove the picture'
+      description: 'BST5.1. Clears the picture and its alt text; the file stays on disk.'
+      x-permission: 'SA (matrix S1, shop.content.manage; Website Admin holds it too)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CmsBlock'
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/cms/blocks/{id}/rollback/:
+    post:
+      tags: [store]
+      operationId: cmsBlockRollback
+      summary: 'Roll the content back to an earlier version'
+      description: 'BST5.1. Restores the previous version (or `version`) as a NEW revision; publish state and schedule are not touched. 409 when there is no earlier version.'
+      x-permission: 'SA (matrix S1, shop.content.manage; Website Admin holds it too)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CmsRollback'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CmsBlock'
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/cms/blocks/{id}/preview-link/:
+    post:
+      tags: [store]
+      operationId: cmsBlockPreviewLink
+      summary: 'Make a secret preview link for a draft'
+      description: 'BST5.1. The token is in the answer once (and again on a retry with the same Idempotency-Key); only its hash is stored; valid 24 hours; a new link replaces the old. Open it with `GET /public/preview/{token}/`.'
+      x-permission: 'SA (matrix S1, shop.content.manage; Website Admin holds it too)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '201':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CmsPreviewLink'
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/cms/blocks/{id}/revisions/:
+    get:
+      tags: [store]
+      operationId: cmsBlockRevisions
+      summary: 'List a block''s revisions'
+      description: 'BST5.1. Newest first.'
+      x-permission: 'SA (matrix S1, shop.content.manage; Website Admin holds it too)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, page, page_size, next, previous, results]
+                properties:
+                  count: {type: integer}
+                  page: {type: integer}
+                  page_size: {type: integer}
+                  next: {type: string, nullable: true}
+                  previous: {type: string, nullable: true}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/CmsRevision'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/public/content/:
+    get:
+      tags: [public]
+      operationId: publicContentRetrieve
+      summary: 'Live store content'
+      description: 'BST5.1 (CR17). Only published blocks inside their schedule window. Collections list only published, priced items with their maximum price. Cacheable with an ETag. Never a draft, a staff field, a minimum price, cost or quantity.'
+      x-permission: 'public'
+      security: []
+      parameters:
+        - {name: X-Api-Key, in: header, required: false, schema: {type: string}, description: 'The storefront API key (BST1.2).'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicContent'
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /api/v1/public/pages/{slug}/:
+    get:
+      tags: [public]
+      operationId: publicPageRetrieve
+      summary: 'A live static page by slug'
+      description: 'BST5.1. A page that is a draft, scheduled or expired is the same 404 as one that does not exist.'
+      x-permission: 'public'
+      security: []
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string}}
+        - {name: X-Api-Key, in: header, required: false, schema: {type: string}, description: 'The storefront API key (BST1.2).'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicCmsBlock'
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /api/v1/public/preview/{token}/:
+    get:
+      tags: [public]
+      operationId: publicPreviewRetrieve
+      summary: 'Preview a draft with its secret link'
+      description: 'BST5.1. Never cached (`no-store`). An unknown or expired token is 404.'
+      x-permission: 'public'
+      security: []
+      parameters:
+        - {name: token, in: path, required: true, schema: {type: string}}
+        - {name: X-Api-Key, in: header, required: false, schema: {type: string}, description: 'The storefront API key (BST1.2).'}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicCmsBlock'
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
   /api/v1/item-imports/:
     post:
       tags: [imports]
@@ -2931,8 +4050,8 @@ paths:
         for a new SKU, created as Draft), any attribute key of that category as a column (a brand is one; a category
         without that attribute, or a value it does not allow, refuses the row), `min_price` and `max_price` (new
         items, SA and WA; a maximum alone leaves the item needing a minimum, a minimum alone is refused),
-        `reorder_level`, `bin_label` (warehouse only). The legacy columns `name`, `brand` and `selling_price` are
-        dropped (B14.10): they are refused as unknown unless a category defines an attribute of that key. The unit cost feeds the average cost before the opening balance is posted as
+        `reorder_level`, `bin_label` (warehouse only). `name` and `brand` are the built-in attributes of every category (B18.1) and are needed for a new item (a row
+        without them is an error on that column); the legacy `selling_price` column is dropped (B14.10). The unit cost feeds the average cost before the opening balance is posted as
         `opening_balance` ledger rows. At most 2 MB and 5000 rows.
       x-permission: SA, WA (table rows 19, 20)
       parameters:
@@ -2965,8 +4084,9 @@ paths:
         reason; the same SKU, or without a SKU the same category and attribute values, compared without case),
         `to_fix` (missing or wrong data, returned whole with a message per field so the user can complete it) or
         `ready`. Only a broken file (encoding, size, no rows, repeated or no header) is 400. Unknown columns are
-        ignored and listed in `ignored_columns`; a missing category, `opening_quantity` or `unit_cost` column gives
-        every affected row an empty cell and a message in `to_fix`. A row that only names the SKU of an
+        ignored and listed in `ignored_columns`; a missing category, `name`, `brand`, `opening_quantity` or `unit_cost` column gives
+        every affected row an empty cell and a message in `to_fix` (`name` and `brand` only for a new item; a stock row
+        for an existing SKU needs neither). `name` and `brand` are never listed in `ignored_columns` (B18.1). A row that only names the SKU of an
         existing item is a stock row for it, not a duplicate; a row that claims that SKU with other details is
         `to_fix`.
       x-permission: SA, WA (table rows 19, 20)
@@ -3266,6 +4386,11 @@ components:
         - shop.orders.fulfil
         - shop.reports.view
         - shop.settings.manage
+        - services.view
+        - services.manage
+        - services.assign
+        - services.catalog.manage
+        - services.settings.manage
     ItemStatus:
       type: string
       description: |
@@ -3281,11 +4406,12 @@ components:
       enum: [in_transit, completed, partially_received, rejected]
     Branch:
       type: object
-      required: [id, kind, branch_type, code, name, is_active]
+      required: [id, kind, branch_type, location_type, code, name, is_active]
       properties:
         id: {type: integer}
         kind: {type: string, enum: [branch, warehouse], description: Kept for compatibility; same value as `branch_type`.}
-        branch_type: {type: string, enum: [branch, warehouse], description: "branch = Normal Branch, warehouse = Warehouse."}
+        branch_type: {type: string, enum: [branch, warehouse], description: "branch = Normal Branch, warehouse = Warehouse. Kept for compatibility; same value as `location_type`."}
+        location_type: {type: string, enum: [branch, warehouse], description: "B17.6 (CR15): the same value as `branch_type`, under the name that does not call a warehouse a branch."}
         code: {type: string}
         name: {type: string}
         is_active: {type: boolean}
@@ -3293,12 +4419,13 @@ components:
         updated_at: {type: string, format: date-time}
     BranchCreate:
       type: object
-      required: [code, name, branch_type]
-      description: "Create body (v0.7.0). `branch_type` is required: missing or unknown is 400 on `branch_type`."
+      required: [code, name]
+      description: "Create body (v0.7.0). The type is required, as `branch_type` or (B17.6) its alias `location_type`: missing or unknown is 400 on `branch_type`. Both given must agree."
       properties:
         code: {type: string, maxLength: 20}
         name: {type: string, maxLength: 100}
         branch_type: {type: string, enum: [branch, warehouse]}
+        location_type: {type: string, enum: [branch, warehouse], description: 'B17.6: alias of `branch_type`.'}
     BranchWrite:
       type: object
       description: |
@@ -3309,6 +4436,7 @@ components:
         code: {type: string, maxLength: 20}
         name: {type: string, maxLength: 100}
         branch_type: {type: string, enum: [branch, warehouse]}
+        location_type: {type: string, enum: [branch, warehouse], description: 'B17.6: alias of `branch_type`.'}
     User:
       type: object
       required: [id, login_id, full_name, status, roles, permanent_location_id, must_change_password, permissions]
@@ -3459,7 +4587,7 @@ components:
           items: {$ref: '#/components/schemas/ActivityEvent'}
     ActivityEvent:
       type: object
-      required: [id, occurred_at, user_id, user_login_id, user_role, branch_id, branch_name, action, target_type, target_ref, is_self_approval]
+      required: [id, occurred_at, user_id, user_login_id, user_role, branch_id, branch_name, location_id, location_name, action, target_type, target_ref, is_self_approval]
       properties:
         id: {type: integer}
         occurred_at: {type: string, format: date-time}
@@ -3468,6 +4596,8 @@ components:
         user_role: {type: string}
         branch_id: {type: integer, nullable: true}
         branch_name: {type: string, nullable: true}
+        location_id: {type: integer, nullable: true, description: 'B17.6: same as `branch_id`.'}
+        location_name: {type: string, nullable: true, description: 'B17.6: same as `branch_name`.'}
         action: {type: string, example: dispatch_created, description: Open-ended list.}
         target_type: {type: string}
         target_ref: {type: string}
@@ -3518,7 +4648,7 @@ components:
       description: '`date` values are ISO 8601 calendar dates (YYYY-MM-DD, a real day), stored and returned as text.'
     Attribute:
       type: object
-      required: [id, internal_key, name, data_type, options, required, is_active, display_order, unit, help_text, is_searchable, show_in_list]
+      required: [id, internal_key, name, data_type, options, required, is_active, display_order, unit, help_text, is_searchable, show_in_list, is_locked, locked_role]
       properties:
         id: {type: integer}
         internal_key: {type: string, pattern: '^[a-z][a-z0-9_]{0,49}$'}
@@ -3532,6 +4662,8 @@ components:
         help_text: {type: string, maxLength: 200, description: 'Hint under the input. Empty if none.'}
         is_searchable: {type: boolean, description: 'Offered as a filter in item search (B13.13).'}
         show_in_list: {type: boolean, description: 'Shown as a column in item lists (B13.13).'}
+        is_locked: {type: boolean, description: 'B18.1 (CR18): true for the built-in Name and Brand of every category. A locked attribute is required and active for good, its label, key and type are fixed, and it has no options (a change that weakens it is 400 on that field); unit, help text, searchable and shown-in-lists may still change. It cannot be created or deleted through the API.'}
+        locked_role: {type: string, enum: [name, brand], nullable: true, description: 'B18.1: which built-in attribute this is; null for every other attribute.'}
     AttributeWrite:
       type: object
       description: Create needs name and data_type; internal_key is generated from the name when omitted (lowercase words joined by underscores, a numbered suffix _2, _3 on a clash in the category). PATCH accepts name, options, required, is_active, unit, help_text, is_searchable, show_in_list; sending internal_key or data_type on PATCH is 400.
@@ -3597,11 +4729,13 @@ components:
         updated_at: {type: string, format: date-time}
     Item:
       type: object
-      required: [id, sku, name, category_id, unit_of_measure, status, dynamic_attributes, show_on_website, needs_minimum]
+      required: [id, sku, name, brand, display_name, category_id, unit_of_measure, status, dynamic_attributes, show_on_website, needs_minimum]
       properties:
         id: {type: integer}
         sku: {type: string, example: SKU-000001}
-        name: {type: string}
+        name: {type: string, description: 'B18.1 (CR18): the typed Name (`dynamic_attributes.name`), as typed.'}
+        brand: {type: string, nullable: true, description: 'B18.1: the typed Brand (`dynamic_attributes.brand`); null for an item that has none yet (an item that existed before CR18).'}
+        display_name: {type: string, description: 'B18.1: the name shown with the brand, for example `Dell Latitude 5420`; the brand is not repeated when the name already starts with it.'}
         category_id: {type: integer}
         description: {type: string}
         unit_of_measure: {type: string, enum: [piece]}
@@ -3643,12 +4777,13 @@ components:
     ItemWrite:
       type: object
       description: |
-        The item form (B13.20, B13.21): a category, its attribute values and the price range, nothing else. Required on
-        create: `category_id`. All optional on PATCH. Changing `category_id` clears `dynamic_attributes`. The name is
-        derived by the server from the category and its main attributes (the SKU when there are none) and recomputed on
-        every save. `name`, `description`, `show_on_website`, `search_keywords`, `key_specs` and `selling_price` are
-        refused (400 naming the field), and so is `brand_id`: the brand is an ordinary attribute now (B14.3), sent in
-        `dynamic_attributes`.
+        The item form (B13.20, B18.1): a category, its attribute values and the price range, nothing else. Required on
+        create: `category_id` and, in `dynamic_attributes`, the built-in `name` and `brand` (blank is 400 on
+        `dynamic_attributes.name` or `dynamic_attributes.brand`). All optional on PATCH, but a PATCH that sends
+        `dynamic_attributes` replaces them all and so must carry `name` and `brand` too. Changing `category_id` clears
+        `dynamic_attributes`. The item name is the typed `dynamic_attributes.name`, saved with every write (the
+        system no longer makes it, B13.21 reversed). `name` as a top-level field, `description`, `show_on_website`,
+        `search_keywords`, `key_specs` and `selling_price` are refused (400 naming the field), and so is `brand_id`.
       properties:
         sku: {type: string, description: Optional on create (an imported SKU is kept unchanged). Rejected on PATCH once used.}
         category_id: {type: integer}
@@ -3673,10 +4808,12 @@ components:
                   item_id: {type: integer}
     BranchAvailability:
       type: object
-      required: [branch_id, branch_name, kind, quantity, max_price]
+      required: [branch_id, branch_name, location_id, location_name, kind, quantity, max_price]
       properties:
         branch_id: {type: integer, description: The location id (branch or warehouse).}
         branch_name: {type: string}
+        location_id: {type: integer, description: 'B17.6 (CR15): same as `branch_id`.'}
+        location_name: {type: string, description: 'B17.6 (CR15): same as `branch_name`.'}
         kind: {type: string, enum: [branch, warehouse], description: v0.8.0.}
         quantity: {type: integer, minimum: 0, description: Available (on hand minus reserved).}
         max_price: {allOf: [{$ref: '#/components/schemas/Money'}], nullable: true, description: 'B14.7: the maximum (list) price at that location; null while the item has no price. Never a minimum.'}
@@ -4228,7 +5365,7 @@ components:
         ignored_columns:
           type: array
           items: {type: string}
-          description: 'Header columns the import does not know. They are dropped from the cells, not an error. A legacy column (brand, name, selling_price) carries its hint in brackets. Always empty on a confirm.'
+          description: 'Header columns the import does not know. They are dropped from the cells, not an error. A legacy column (selling_price) carries its hint in brackets. Always empty on a confirm.'
         ready:
           type: array
           items: {$ref: '#/components/schemas/ImportReviewRow'}
@@ -4522,6 +5659,10 @@ components:
           type: array
           items: {type: string}
           description: The visible pictures in order (B15.9); image_url is the first.
+        availability:
+          $ref: '#/components/schemas/PublicAvailability'
+        featured:
+          type: boolean
         in_stock:
           type: boolean
         max_price:
@@ -4532,6 +5673,8 @@ components:
           type: string
       required:
       - attributes
+      - availability
+      - featured
       - category
       - id
       - image_url
@@ -4862,3 +6005,452 @@ components:
       enum:
       - receipt
       - credit_note
+    ServiceSettings:
+      type: object
+      required: [enabled, tolerance_percent, tax_enabled, tax_rate, quote_validity_days, verbal_approval_threshold, abandoned_days, updated_at]
+      properties:
+        enabled: {type: boolean, description: The feature flag `SERVICES_ENABLED`; read-only.}
+        tolerance_percent: {type: string, example: '10.00', description: How far the final charge may differ from the approved quote without admin approval (percent).}
+        tax_enabled: {type: boolean}
+        tax_rate: {type: string, example: '0.00', description: 'Percent; shown on quotes, invoices and receipts only when tax is enabled.'}
+        quote_validity_days: {type: integer}
+        verbal_approval_threshold: {$ref: '#/components/schemas/Money'}
+        abandoned_days: {type: integer, description: A device ready this many days is flagged and may be marked abandoned.}
+        updated_at: {type: string, format: date-time}
+    ServiceSettingsUpdate:
+      type: object
+      properties:
+        tolerance_percent: {type: string, example: '10.00'}
+        tax_enabled: {type: boolean}
+        tax_rate: {type: string, example: '0.00'}
+        quote_validity_days: {type: integer, minimum: 1, maximum: 365}
+        verbal_approval_threshold: {$ref: '#/components/schemas/Money'}
+        abandoned_days: {type: integer, minimum: 1, maximum: 3650}
+    ServiceJobStatus:
+      type: string
+      description: 'Job state (plan section 4). `received`, `diagnosing`, `quoted`, `approved`, `in_progress` (in-house), `at_vendor`, `ready`, `collected` and the side states `declined`, `cancelled`, `abandoned`, `unrepairable`. Terminal: collected, declined, cancelled, abandoned, unrepairable.'
+      enum: [received, diagnosing, quoted, approved, in_progress, at_vendor, ready, collected, declined, cancelled, abandoned, unrepairable]
+    ServiceProviderType:
+      type: string
+      enum: [in_house, vendor]
+    ServicePriority:
+      type: string
+      enum: [normal, urgent]
+    ServiceQuoteState:
+      type: string
+      enum: [draft, issued, approved, declined, superseded]
+    ServicePaymentKind:
+      type: string
+      enum: [deposit, part_payment, final_payment, refund]
+    PublicCategoryWithCount:
+      type: object
+      required: [id, name, item_count]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        item_count: {type: integer, description: Published items in the category.}
+    PublicBranch:
+      type: object
+      required: [id, name, code]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        code: {type: string}
+    PublicAvailability:
+      type: string
+      enum: [in_stock, few, out_of_stock]
+      description: '`in_stock` = In stock, `few` = Only a few left (at or below the reorder level, or 3 when none is set), `out_of_stock` = Out of stock. Never a quantity.'
+    PublicBranchAvailability:
+      type: object
+      required: [branch_id, branch_name, availability, max_price]
+      properties:
+        branch_id: {type: integer}
+        branch_name: {type: string}
+        availability: {$ref: '#/components/schemas/PublicAvailability'}
+        max_price: {type: string, nullable: true, example: '1000.00'}
+    PublicItemDetail:
+      type: object
+      required: [id, sku, name, description, category, attributes, image_url, image_urls, seo_title, seo_description, featured, max_price, availability, branches]
+      properties:
+        id: {type: integer}
+        sku: {type: string}
+        name: {type: string}
+        description: {type: string}
+        category: {$ref: '#/components/schemas/PublicCategory'}
+        attributes: {type: object, additionalProperties: true}
+        image_url: {type: string, nullable: true}
+        image_urls: {type: array, items: {type: string}}
+        seo_title: {type: string}
+        seo_description: {type: string}
+        featured: {type: boolean}
+        max_price: {type: string, nullable: true, example: '1000.00'}
+        availability: {$ref: '#/components/schemas/PublicAvailability'}
+        branches:
+          type: array
+          items: {$ref: '#/components/schemas/PublicBranchAvailability'}
+    OnlineItem:
+      type: object
+      required: [id, sku, name, category_id, status, published, featured, seo_title, seo_description, max_price, publishable, published_at]
+      properties:
+        id: {type: integer}
+        sku: {type: string}
+        name: {type: string}
+        category_id: {type: integer}
+        status: {$ref: '#/components/schemas/ItemStatus'}
+        published: {type: boolean}
+        featured: {type: boolean}
+        seo_title: {type: string, maxLength: 70}
+        seo_description: {type: string, maxLength: 160}
+        max_price: {type: string, nullable: true, example: '1000.00'}
+        publishable: {type: boolean, description: True when the item is Active and has a price.}
+        published_at: {type: string, format: date-time, nullable: true}
+    OnlineItemUpdate:
+      type: object
+      properties:
+        published: {type: boolean}
+        featured: {type: boolean}
+        seo_title: {type: string, maxLength: 70}
+        seo_description: {type: string, maxLength: 160}
+    ApiKey:
+      type: object
+      required: [id, name, prefix, rate_limit, created_at, last_used_at, revoked_at]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        prefix: {type: string, description: 'The first characters of the key, to recognise it.'}
+        rate_limit: {type: string, example: 600/min, description: 'Empty = the default key rate.'}
+        created_at: {type: string, format: date-time}
+        last_used_at: {type: string, format: date-time, nullable: true}
+        revoked_at: {type: string, format: date-time, nullable: true}
+    ApiKeyCreate:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 80}
+        rate_limit: {type: string, example: 600/min, description: 'Optional, `<count>/<sec|min|hour|day>`.'}
+    ApiKeyCreated:
+      allOf:
+        - {$ref: '#/components/schemas/ApiKey'}
+        - type: object
+          required: [key]
+          properties:
+            key: {type: string, description: 'The secret key, shown once. Only its hash is stored.'}
+    ServiceCustomer:
+      type: object
+      required: [id, reference, name, phone, email, address, notes, archived, created_at, updated_at]
+      properties:
+        id: {type: integer}
+        reference: {type: string, example: CUS-000001}
+        name: {type: string}
+        phone: {type: string, example: '+233241234567'}
+        email: {type: string}
+        address: {type: string}
+        notes: {type: string}
+        archived: {type: boolean}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    ServiceCustomerCreate:
+      type: object
+      required: [name, phone]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 200}
+        phone: {type: string, maxLength: 30}
+        email: {type: string, maxLength: 254}
+        address: {type: string, maxLength: 300}
+        notes: {type: string, maxLength: 2000}
+        consent_text: {type: string, maxLength: 2000}
+        use_existing: {type: boolean, default: false}
+    ServiceCustomerUpdate:
+      type: object
+      properties:
+        name: {type: string, minLength: 1, maxLength: 200}
+        email: {type: string, format: email}
+        address: {type: string, maxLength: 300}
+        notes: {type: string, maxLength: 2000}
+        archived: {type: boolean}
+    ServiceType:
+      type: object
+      required: [id, name, description, default_warranty_days, is_active, suggested_min, suggested_max, taxable, min_deposit_percent]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        description: {type: string}
+        default_warranty_days: {type: integer}
+        is_active: {type: boolean}
+        suggested_min: {type: string, nullable: true, example: '50.00'}
+        suggested_max: {type: string, nullable: true, example: '300.00'}
+        taxable: {type: boolean}
+        min_deposit_percent: {type: string, example: '0.00'}
+    ServiceTypeCreate:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 60}
+        description: {type: string, maxLength: 300}
+        default_warranty_days: {type: integer, minimum: 0, maximum: 3650}
+        is_active: {type: boolean}
+        suggested_min: {type: string, nullable: true}
+        suggested_max: {type: string, nullable: true}
+        taxable: {type: boolean}
+        min_deposit_percent: {type: string}
+    ServiceTypeUpdate:
+      type: object
+      properties:
+        name: {type: string, minLength: 1, maxLength: 60}
+        description: {type: string, maxLength: 300}
+        default_warranty_days: {type: integer, minimum: 0, maximum: 3650}
+        is_active: {type: boolean}
+        suggested_min: {type: string, nullable: true}
+        suggested_max: {type: string, nullable: true}
+        taxable: {type: boolean}
+        min_deposit_percent: {type: string}
+    ServiceTimelineEntry:
+      type: object
+      required: [id, kind, from_status, to_status, reason, data, actor_name, actor_role, created_at]
+      properties:
+        id: {type: integer}
+        kind: {type: string, enum: [created, status, provider, edit, note]}
+        from_status: {type: string}
+        to_status: {type: string}
+        reason: {type: string}
+        data: {type: object, additionalProperties: true}
+        actor_name: {type: string}
+        actor_role: {type: string}
+        created_at: {type: string, format: date-time}
+    ServiceJobCustomer:
+      type: object
+      required: [id, reference, name, phone]
+      properties:
+        id: {type: integer}
+        reference: {type: string}
+        name: {type: string}
+        phone: {type: string}
+    ServiceJob:
+      type: object
+      required: [id, reference, location_id, location_name, customer, service_type_id, service_type_name, device_description, device_brand, device_model, accessories, intake_condition, password_held, fault_reported, diagnosis, priority, expected_ready_date, provider_type, technician_id, technician_name, vendor_id, vendor_name, status, version, ready_at, collected_at, collector_name, warranty_days, warranty_expires_on, charge, paid_total, balance, allowed_transitions, created_at, updated_at]
+      properties:
+        id: {type: integer}
+        reference: {type: string, example: SJ-0001}
+        location_id: {type: integer}
+        location_name: {type: string}
+        customer: {$ref: '#/components/schemas/ServiceJobCustomer'}
+        service_type_id: {type: integer}
+        service_type_name: {type: string}
+        device_description: {type: string}
+        device_brand: {type: string}
+        device_model: {type: string}
+        accessories: {type: string}
+        intake_condition: {type: string}
+        password_held: {type: boolean, description: 'A flag only: a password or PIN is never stored.'}
+        fault_reported: {type: string}
+        diagnosis: {type: string}
+        priority: {$ref: '#/components/schemas/ServicePriority'}
+        expected_ready_date: {type: string, format: date, nullable: true}
+        provider_type:
+          type: string
+          enum: ['', in_house, vendor]
+          description: Empty until a provider is assigned.
+        technician_id: {type: integer, nullable: true}
+        technician_name: {type: string, nullable: true}
+        vendor_id: {type: integer, nullable: true}
+        vendor_name: {type: string, nullable: true}
+        status: {$ref: '#/components/schemas/ServiceJobStatus'}
+        version: {type: integer, description: 'Optimistic check: send it back on every change.'}
+        ready_at: {type: string, format: date-time, nullable: true}
+        collected_at: {type: string, format: date-time, nullable: true}
+        collector_name: {type: string}
+        warranty_days: {type: integer, nullable: true}
+        warranty_expires_on: {type: string, format: date, nullable: true}
+        charge: {$ref: '#/components/schemas/Money'}
+        paid_total: {$ref: '#/components/schemas/Money'}
+        balance: {$ref: '#/components/schemas/Money'}
+        allowed_transitions:
+          type: array
+          items: {$ref: '#/components/schemas/ServiceJobStatus'}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    ServiceJobDetail:
+      allOf:
+        - {$ref: '#/components/schemas/ServiceJob'}
+        - type: object
+          required: [timeline]
+          properties:
+            timeline:
+              type: array
+              items: {$ref: '#/components/schemas/ServiceTimelineEntry'}
+    ServiceJobCreate:
+      type: object
+      required: [customer_id, service_type_id, device_description, fault_reported]
+      properties:
+        customer_id: {type: integer, minimum: 1}
+        service_type_id: {type: integer, minimum: 1}
+        location_id: {type: integer, minimum: 1, description: Required for Super Admin and Warehouse Admin; branch staff may only name their own branch.}
+        item_id: {type: integer, minimum: 1}
+        device_description: {type: string, maxLength: 300}
+        device_brand: {type: string, maxLength: 80}
+        device_model: {type: string, maxLength: 80}
+        accessories: {type: string, maxLength: 1000}
+        intake_condition: {type: string, maxLength: 1000}
+        password_held: {type: boolean}
+        fault_reported: {type: string, maxLength: 2000}
+        diagnosis: {type: string, maxLength: 2000}
+        priority: {$ref: '#/components/schemas/ServicePriority'}
+        expected_ready_date: {type: string, format: date, nullable: true}
+        provider_type: {$ref: '#/components/schemas/ServiceProviderType'}
+        technician_id: {type: integer, minimum: 1, nullable: true}
+        vendor_id: {type: integer, minimum: 1, nullable: true}
+    ServiceJobUpdate:
+      type: object
+      required: [version]
+      properties:
+        version: {type: integer, minimum: 1}
+        device_description: {type: string, maxLength: 300}
+        device_brand: {type: string, maxLength: 80}
+        device_model: {type: string, maxLength: 80}
+        accessories: {type: string, maxLength: 1000}
+        intake_condition: {type: string, maxLength: 1000}
+        password_held: {type: boolean}
+        fault_reported: {type: string, maxLength: 2000}
+        diagnosis: {type: string, maxLength: 2000}
+        priority: {$ref: '#/components/schemas/ServicePriority'}
+        expected_ready_date: {type: string, format: date, nullable: true}
+        provider_type: {$ref: '#/components/schemas/ServiceProviderType'}
+        technician_id: {type: integer, minimum: 1, nullable: true}
+        vendor_id: {type: integer, minimum: 1, nullable: true}
+        provider_reason: {type: string, maxLength: 300}
+    ServiceTransition:
+      type: object
+      required: [target, version]
+      properties:
+        target: {$ref: '#/components/schemas/ServiceJobStatus'}
+        version: {type: integer, minimum: 1}
+        reason: {type: string, maxLength: 300}
+        payload: {type: object, additionalProperties: true}
+    CmsKind:
+      type: string
+      enum: [banner, slide, promo, announcement, collection, page]
+    CmsBlock:
+      type: object
+      required: [id, kind, slug, title, subtitle, body, link_url, button_label, image_url, alt_text, seo_title, seo_description, position, status, live_state, starts_at, ends_at, version, item_ids, updated_at]
+      properties:
+        id: {type: integer}
+        kind: {$ref: '#/components/schemas/CmsKind'}
+        slug: {type: string}
+        title: {type: string}
+        subtitle: {type: string}
+        body: {type: string, description: 'Plain text; the storefront escapes it.'}
+        link_url: {type: string}
+        button_label: {type: string}
+        image_url: {type: string, nullable: true}
+        alt_text: {type: string, description: Required whenever there is a picture.}
+        seo_title: {type: string}
+        seo_description: {type: string}
+        position: {type: integer}
+        status: {type: string, enum: [draft, published]}
+        live_state: {type: string, enum: [draft, scheduled, live, expired]}
+        starts_at: {type: string, format: date-time, nullable: true}
+        ends_at: {type: string, format: date-time, nullable: true}
+        version: {type: integer}
+        item_ids: {type: array, items: {type: integer}, description: A collection's items in order.}
+        updated_at: {type: string, format: date-time}
+    CmsBlockCreate:
+      type: object
+      required: [kind]
+      properties:
+        kind: {$ref: '#/components/schemas/CmsKind'}
+        slug: {type: string, maxLength: 60}
+        title: {type: string, maxLength: 200}
+        subtitle: {type: string, maxLength: 300}
+        body: {type: string, maxLength: 20000}
+        link_url: {type: string, maxLength: 300}
+        button_label: {type: string, maxLength: 60}
+        seo_title: {type: string, maxLength: 70}
+        seo_description: {type: string, maxLength: 160}
+        position: {type: integer, minimum: 0, maximum: 10000}
+        item_ids: {type: array, items: {type: integer, minimum: 1}, maxItems: 24}
+    CmsBlockUpdate:
+      type: object
+      required: [version]
+      properties:
+        version: {type: integer, minimum: 1}
+        slug: {type: string, maxLength: 60}
+        title: {type: string, maxLength: 200}
+        subtitle: {type: string, maxLength: 300}
+        body: {type: string, maxLength: 20000}
+        link_url: {type: string, maxLength: 300}
+        button_label: {type: string, maxLength: 60}
+        seo_title: {type: string, maxLength: 70}
+        seo_description: {type: string, maxLength: 160}
+        position: {type: integer, minimum: 0, maximum: 10000}
+        item_ids: {type: array, items: {type: integer, minimum: 1}, maxItems: 24}
+    CmsPublish:
+      type: object
+      properties:
+        starts_at: {type: string, format: date-time, nullable: true}
+        ends_at: {type: string, format: date-time, nullable: true}
+    CmsImageUpload:
+      type: object
+      required: [image, alt_text]
+      properties:
+        image: {type: string, format: binary}
+        alt_text: {type: string, minLength: 1, maxLength: 200}
+    CmsAlt:
+      type: object
+      required: [alt_text]
+      properties:
+        alt_text: {type: string, minLength: 1, maxLength: 200}
+    CmsRollback:
+      type: object
+      properties:
+        version: {type: integer, minimum: 1}
+    CmsPreviewLink:
+      type: object
+      required: [token, expires_at]
+      properties:
+        token: {type: string, description: 'Shown once. Only its hash is stored.'}
+        expires_at: {type: string, format: date-time, nullable: true}
+    CmsRevision:
+      type: object
+      required: [version, reason, actor_name, created_at]
+      properties:
+        version: {type: integer}
+        reason: {type: string}
+        actor_name: {type: string}
+        created_at: {type: string, format: date-time}
+    PublicCmsItem:
+      type: object
+      required: [id, sku, name, image_url, max_price]
+      properties:
+        id: {type: integer}
+        sku: {type: string}
+        name: {type: string}
+        image_url: {type: string, nullable: true}
+        max_price: {type: string, nullable: true, example: '1000.00'}
+    PublicCmsBlock:
+      type: object
+      required: [id, kind, slug, title, subtitle, body, link_url, button_label, image_url, alt_text, seo_title, seo_description, position, items]
+      properties:
+        id: {type: integer}
+        kind: {$ref: '#/components/schemas/CmsKind'}
+        slug: {type: string}
+        title: {type: string}
+        subtitle: {type: string}
+        body: {type: string}
+        link_url: {type: string}
+        button_label: {type: string}
+        image_url: {type: string, nullable: true}
+        alt_text: {type: string}
+        seo_title: {type: string}
+        seo_description: {type: string}
+        position: {type: integer}
+        items: {type: array, items: {$ref: '#/components/schemas/PublicCmsItem'}}
+    PublicContent:
+      type: object
+      required: [announcement, banners, slides, promos, collections, pages]
+      properties:
+        announcement: {allOf: [{$ref: '#/components/schemas/PublicCmsBlock'}], nullable: true}
+        banners: {type: array, items: {$ref: '#/components/schemas/PublicCmsBlock'}}
+        slides: {type: array, items: {$ref: '#/components/schemas/PublicCmsBlock'}}
+        promos: {type: array, items: {$ref: '#/components/schemas/PublicCmsBlock'}}
+        collections: {type: array, items: {$ref: '#/components/schemas/PublicCmsBlock'}}
+        pages: {type: array, items: {$ref: '#/components/schemas/PublicCmsBlock'}, description: 'Without their body: read a page at /public/pages/{slug}/.'}

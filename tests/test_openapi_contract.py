@@ -50,7 +50,7 @@ def operations(spec: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
 def test_contract_is_valid_openapi(spec: dict[str, Any]) -> None:
     validate_schema(spec)
     assert spec["openapi"].startswith("3.")
-    assert spec["info"]["version"] == "1.4.0"
+    assert spec["info"]["version"] == "1.11.0"
 
 
 def test_every_path_is_versioned_or_health(spec: dict[str, Any]) -> None:
@@ -75,7 +75,7 @@ def test_idempotency_key_on_every_state_changing_op(spec: dict[str, Any]) -> Non
         if needs_key:
             count += 1
             assert {"400", "409"} <= set(op["responses"]), (path, method)  # bad key, key conflict
-    assert count == 51  # guards against an op silently dropping out of the check
+    assert count == 75  # guards against an op silently dropping out of the check
 
 
 def test_status_enums_match_mapping(spec: dict[str, Any]) -> None:
@@ -156,3 +156,24 @@ def test_cost_never_in_required_fields(spec: dict[str, Any]) -> None:
         assert "average_cost" not in spec["components"]["schemas"][name]["properties"]
     for name in ("ItemWithCost", "StockBalanceWithCost"):
         assert "average_cost" in spec["components"]["schemas"][name]["allOf"][1]["properties"]
+
+
+def test_contract_has_no_duplicate_mapping_keys() -> None:
+    """A repeated key (YAML keeps the last) breaks generated clients: reject it anywhere."""
+    duplicates: list[str] = []
+
+    class StrictLoader(yaml.SafeLoader):
+        pass
+
+    def construct(loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool = False) -> Any:
+        seen: set[Any] = set()
+        for key_node, _ in node.value:
+            key = loader.construct_object(key_node, deep=True)
+            if key in seen:
+                duplicates.append(f"{key!r} at line {key_node.start_mark.line + 1}")
+            seen.add(key)
+        return yaml.SafeLoader.construct_mapping(loader, node, deep)
+
+    StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, construct)
+    yaml.load(CONTRACT.read_text(encoding="utf-8"), Loader=StrictLoader)  # noqa: S506
+    assert duplicates == []

@@ -57,6 +57,10 @@ def _inactive_branch(w: dict[str, Any]) -> str:
     return f"/api/v1/branches/{w['b'].pk}/activate/"
 
 
+def _inactive_location(w: dict[str, Any]) -> str:
+    return _inactive_branch(w).replace("/branches/", "/locations/")
+
+
 def _attribute(w: dict[str, Any]) -> Attribute:
     category = factories.category("Laptop")
     return Attribute.objects.get_or_create(
@@ -224,6 +228,117 @@ def _two_images(w: dict[str, Any]) -> list[int]:
 
 
 # (method, path template) -> (roles that may do it, builder(w, role) -> (url, body, format))
+def _published_item(w: dict[str, Any]) -> int:
+    """The world's item, switched on online so the public detail answers 200."""
+    type(w["item"]).objects.filter(pk=w["item"].pk).update(show_on_website=True)
+    return int(w["item"].pk)
+
+
+def _live_key(w: dict[str, Any]) -> int:
+    from shop.models import ApiKey
+
+    key, _ = ApiKey.objects.get_or_create(
+        key_hash="0" * 64, defaults={"name": "Matrix", "prefix": "p4l_matrix", "created_by": w["users"][SA]}
+    )
+    key.revoked_at = None
+    key.save()
+    return int(key.pk)
+
+
+def _service_type() -> int:
+    from services.models import ServiceType
+
+    return int(ServiceType.objects.get(name="Repair").pk)
+
+
+def _service_job(w: dict[str, Any]) -> int:
+    """One job at branch A (where Front Staff, Branch Admin and the Super Admin work in the matrix)."""
+    from services.models import Series, ServiceJob, ServiceType
+    from services.numbering import next_number
+
+    existing = ServiceJob.objects.filter(device_description="Matrix device").first()
+    if existing is not None:
+        ServiceJob.objects.filter(pk=existing.pk).update(status="received", version=1)
+        return int(existing.pk)
+    number, _ = next_number(Series.JOB)
+    job = ServiceJob.objects.create(
+        number=number,
+        location=w["a"],
+        customer_id=w["customer"],
+        service_type=ServiceType.objects.get(name="Repair"),
+        created_by=w["users"][BA],
+        device_description="Matrix device",
+        fault_reported="Matrix fault",
+        provider_type="in_house",
+        technician=w["users"][BA],
+    )
+    return int(job.pk)
+
+
+def _job_body(w: dict[str, Any], role: str) -> dict[str, Any]:
+    from services.models import ServiceCustomerBranch, ServiceType
+
+    ServiceCustomerBranch.objects.get_or_create(customer_id=w["customer"], location=w["a"])
+    body: dict[str, Any] = {
+        "customer_id": w["customer"],
+        "service_type_id": ServiceType.objects.get(name="Repair").pk,
+        "device_description": "Matrix device 2",
+        "fault_reported": "Matrix fault",
+    }
+    if role in (SA, WA):
+        body["location_id"] = w["a"].pk
+    return body
+
+
+def _cms_block(*, published: bool = False, image: bool = False, edited: bool = False) -> int:
+    """One CMS banner for the matrix, in the state the operation needs (fresh per call)."""
+    from accounts.models import User
+    from shop.cms import snapshot
+    from shop.models import CmsBlock, CmsRevision
+
+    actor = User.objects.get(login_id="SA-0001")
+    block = CmsBlock.objects.filter(title="Matrix block").first()
+    if block is None:
+        block = CmsBlock.objects.create(kind="banner", title="Matrix block", created_by=actor)
+        CmsRevision.objects.create(block=block, version=1, snapshot=snapshot(block), actor=actor)
+    CmsBlock.objects.filter(pk=block.pk).update(
+        status="published" if published else "draft",
+        image="cms/matrix.png" if image else "",
+        alt_text="Matrix" if image else "",
+        version=2 if edited else 1,
+    )
+    if edited and not CmsRevision.objects.filter(block=block, version=2).exists():
+        CmsRevision.objects.create(block=block, version=2, snapshot=snapshot(block), actor=actor)
+    return int(block.pk)
+
+
+def _cms_page() -> str:
+    from accounts.models import User
+    from shop.models import CmsBlock
+
+    actor = User.objects.get(login_id="SA-0001")
+    CmsBlock.objects.get_or_create(
+        kind="page",
+        slug="matrix-page",
+        defaults={"title": "Matrix", "body": "Body", "status": "published", "created_by": actor},
+    )
+    return "matrix-page"
+
+
+def _cms_preview() -> str:
+    from django.db import transaction
+
+    from accounts.models import User
+    from shop.cms import make_preview_token
+    from shop.models import CmsBlock
+
+    sa = User.objects.get(login_id="SA-0001")
+    block = CmsBlock.objects.create(kind="banner", title="Preview", created_by=sa)
+    with transaction.atomic():
+        make_preview_token(None, sa, block.pk, "matrix-preview-token")
+    return "matrix-preview-token"
+
+
 def u(path: str, **ids: Any) -> str:
     return path.format(**ids)
 
@@ -271,6 +386,31 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
     ("POST", "/api/v1/branches/{id}/activate/"): (
         {SA},
         lambda w, r: (_inactive_branch(w), {}, "json"),
+    ),
+    ("GET", "/api/v1/locations/"): (EVERYONE, lambda w, r: ("/api/v1/locations/", None, "json")),
+    ("POST", "/api/v1/locations/"): (
+        {SA},
+        lambda w, r: (
+            "/api/v1/locations/",
+            {"code": "NEW", "name": "New Branch", "location_type": "branch"},
+            "json",
+        ),
+    ),
+    ("GET", "/api/v1/locations/{id}/"): (
+        EVERYONE,
+        lambda w, r: (f"/api/v1/locations/{w['b'].pk}/", None, "json"),
+    ),
+    ("PATCH", "/api/v1/locations/{id}/"): (
+        {SA},
+        lambda w, r: (f"/api/v1/locations/{w['b'].pk}/", {"name": "Renamed B"}, "json"),
+    ),
+    ("POST", "/api/v1/locations/{id}/deactivate/"): (
+        {SA},
+        lambda w, r: (f"/api/v1/locations/{w['b'].pk}/deactivate/", {}, "json"),
+    ),
+    ("POST", "/api/v1/locations/{id}/activate/"): (
+        {SA},
+        lambda w, r: (_inactive_location(w), {}, "json"),
     ),
     ("GET", "/api/v1/users/"): ({SA, WA, BA}, lambda w, r: ("/api/v1/users/", None, "json")),
     ("POST", "/api/v1/users/"): (
@@ -746,6 +886,178 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         {SA, WA},
         lambda w, r: (_window_url(w), None, "json"),
     ),
+    # contract 1.8.0 (BST1.2)
+    ("GET", "/api/v1/public/categories/"): (
+        EVERYONE,
+        lambda w, r: ("/api/v1/public/categories/", None, "json"),
+    ),
+    ("GET", "/api/v1/public/branches/"): (EVERYONE, lambda w, r: ("/api/v1/public/branches/", None, "json")),
+    ("GET", "/api/v1/public/items/{id}/"): (
+        EVERYONE,
+        lambda w, r: (f"/api/v1/public/items/{_published_item(w)}/", None, "json"),
+    ),
+    ("GET", "/api/v1/online-items/"): ({SA}, lambda w, r: ("/api/v1/online-items/", None, "json")),
+    ("GET", "/api/v1/online-items/{id}/"): (
+        {SA},
+        lambda w, r: (f"/api/v1/online-items/{w['item'].pk}/", None, "json"),
+    ),
+    ("PATCH", "/api/v1/online-items/{id}/"): (
+        {SA},
+        lambda w, r: (f"/api/v1/online-items/{w['item'].pk}/", {"featured": True}, "json"),
+    ),
+    ("GET", "/api/v1/api-keys/"): ({SA}, lambda w, r: ("/api/v1/api-keys/", None, "json")),
+    ("POST", "/api/v1/api-keys/"): ({SA}, lambda w, r: ("/api/v1/api-keys/", {"name": "Matrix"}, "json")),
+    ("POST", "/api/v1/api-keys/{id}/revoke/"): (
+        {SA},
+        lambda w, r: (f"/api/v1/api-keys/{_live_key(w)}/revoke/", {}, "json"),
+    ),
+    # contract 1.11.0 (BST5.1)
+    ("GET", "/api/v1/cms/blocks/"): (
+        {SA},
+        lambda w, r: ("/api/v1/cms/blocks/", None, "json"),
+    ),
+    ("POST", "/api/v1/cms/blocks/"): (
+        {SA},
+        lambda w, r: ("/api/v1/cms/blocks/", {"kind": "banner", "title": f"Matrix {r}"}, "json"),
+    ),
+    ("GET", "/api/v1/cms/blocks/{id}/"): (
+        {SA},
+        lambda w, r: (f"/api/v1/cms/blocks/{_cms_block()}/", None, "json"),
+    ),
+    ("PATCH", "/api/v1/cms/blocks/{id}/"): (
+        {SA},
+        lambda w, r: (f"/api/v1/cms/blocks/{_cms_block()}/", {"version": 1, "title": "Matrix edit"}, "json"),
+    ),
+    ("POST", "/api/v1/cms/blocks/{id}/publish/"): (
+        {SA},
+        lambda w, r: (f"/api/v1/cms/blocks/{_cms_block()}/publish/", {}, "json"),
+    ),
+    ("POST", "/api/v1/cms/blocks/{id}/unpublish/"): (
+        {SA},
+        lambda w, r: (f"/api/v1/cms/blocks/{_cms_block(published=True)}/unpublish/", {}, "json"),
+    ),
+    ("POST", "/api/v1/cms/blocks/{id}/image/"): (
+        {SA},
+        lambda w, r: (
+            f"/api/v1/cms/blocks/{_cms_block()}/image/",
+            {"image": png(), "alt_text": "Matrix"},
+            "multipart",
+        ),
+    ),
+    ("PATCH", "/api/v1/cms/blocks/{id}/image/"): (
+        {SA},
+        lambda w, r: (
+            f"/api/v1/cms/blocks/{_cms_block(image=True)}/image/",
+            {"alt_text": "Matrix alt"},
+            "json",
+        ),
+    ),
+    ("DELETE", "/api/v1/cms/blocks/{id}/image/"): (
+        {SA},
+        lambda w, r: (f"/api/v1/cms/blocks/{_cms_block(image=True)}/image/", None, "json"),
+    ),
+    ("POST", "/api/v1/cms/blocks/{id}/rollback/"): (
+        {SA},
+        lambda w, r: (f"/api/v1/cms/blocks/{_cms_block(edited=True)}/rollback/", {}, "json"),
+    ),
+    ("POST", "/api/v1/cms/blocks/{id}/preview-link/"): (
+        {SA},
+        lambda w, r: (f"/api/v1/cms/blocks/{_cms_block()}/preview-link/", {}, "json"),
+    ),
+    ("GET", "/api/v1/cms/blocks/{id}/revisions/"): (
+        {SA},
+        lambda w, r: (f"/api/v1/cms/blocks/{_cms_block()}/revisions/", None, "json"),
+    ),
+    ("GET", "/api/v1/public/content/"): (
+        EVERYONE,
+        lambda w, r: ("/api/v1/public/content/", None, "json"),
+    ),
+    ("GET", "/api/v1/public/pages/{slug}/"): (
+        EVERYONE,
+        lambda w, r: (f"/api/v1/public/pages/{_cms_page()}/", None, "json"),
+    ),
+    ("GET", "/api/v1/public/preview/{token}/"): (
+        EVERYONE,
+        lambda w, r: (f"/api/v1/public/preview/{_cms_preview()}/", None, "json"),
+    ),
+    # contract 1.10.0 (BSV1.3)
+    ("GET", "/api/v1/service-jobs/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: ("/api/v1/service-jobs/", None, "json"),
+    ),
+    ("POST", "/api/v1/service-jobs/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: ("/api/v1/service-jobs/", _job_body(w, r), "json"),
+    ),
+    ("GET", "/api/v1/service-jobs/{id}/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (f"/api/v1/service-jobs/{_service_job(w)}/", None, "json"),
+    ),
+    ("PATCH", "/api/v1/service-jobs/{id}/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (
+            f"/api/v1/service-jobs/{_service_job(w)}/",
+            {"version": 1, "diagnosis": "Matrix"},
+            "json",
+        ),
+    ),
+    ("POST", "/api/v1/service-jobs/{id}/transition/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (
+            f"/api/v1/service-jobs/{_service_job(w)}/transition/",
+            {"target": "diagnosing", "version": 1},
+            "json",
+        ),
+    ),
+    # contract 1.9.0 (BSV1.2)
+    ("GET", "/api/v1/service-customers/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: ("/api/v1/service-customers/", None, "json"),
+    ),
+    ("POST", "/api/v1/service-customers/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (
+            "/api/v1/service-customers/",
+            {
+                "name": "Matrix Customer",
+                "phone": "0244" + str({"sa": 1, "wa": 2, "ba": 3, "fs": 4}.get(r, 0)) + "00000",
+            },
+            "json",
+        ),
+    ),
+    ("GET", "/api/v1/service-customers/{id}/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (f"/api/v1/service-customers/{w['customer']}/", None, "json"),
+    ),
+    ("PATCH", "/api/v1/service-customers/{id}/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (f"/api/v1/service-customers/{w['customer']}/", {"notes": "Matrix"}, "json"),
+    ),
+    ("GET", "/api/v1/service-types/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: ("/api/v1/service-types/", None, "json"),
+    ),
+    ("POST", "/api/v1/service-types/"): (
+        {SA, WA},
+        lambda w, r: ("/api/v1/service-types/", {"name": f"Matrix type {r}"}, "json"),
+    ),
+    ("GET", "/api/v1/service-types/{id}/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (f"/api/v1/service-types/{_service_type()}/", None, "json"),
+    ),
+    ("PATCH", "/api/v1/service-types/{id}/"): (
+        {SA, WA},
+        lambda w, r: (f"/api/v1/service-types/{_service_type()}/", {"description": "Matrix"}, "json"),
+    ),
+    # contract 1.7.0 (BSV1.1)
+    ("GET", "/api/v1/service-settings/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: ("/api/v1/service-settings/", None, "json"),
+    ),
+    ("PATCH", "/api/v1/service-settings/"): (
+        {SA},
+        lambda w, r: ("/api/v1/service-settings/", {"quote_validity_days": 21}, "json"),
+    ),
     ("GET", "/api/v1/items/{id}/images/"): (
         EVERYONE,
         lambda w, r: (f"/api/v1/items/{w['item'].pk}/images/", None, "json"),
@@ -894,6 +1206,12 @@ def test_operation_per_role(op: tuple[str, str], role: str, w: dict[str, Any]) -
         "/health/",
         "/api/v1/auth/csrf/",
         "/api/v1/public/items/",
+        "/api/v1/public/items/{id}/",
+        "/api/v1/public/categories/",
+        "/api/v1/public/branches/",
+        "/api/v1/public/content/",
+        "/api/v1/public/pages/{slug}/",
+        "/api/v1/public/preview/{token}/",
         "/api/v1/public/receipts/{token}/",
         "/api/v1/public/receipts/{token}/pdf/",
     ):
