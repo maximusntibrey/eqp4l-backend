@@ -55,7 +55,7 @@ Item fields: name, SKU, category, status, description or notes, one image, `show
 - Status Draft, Active or Discontinued; only Active items can be received, assigned or sold; Discontinued is final; items with history are never deleted (Built).
 - Edits are audited with before and after values; duplicate warnings on near-identical name (Built; the warning is keyed on brand today and must change with B14.3).
 - Pictures: one image today, JPEG, PNG or WebP up to 5 MB (Built). Several pictures with an order and size limits: Planned (B15.9, P2).
-- Base price range (min and max): Built (section 4; `selling_price` stays a read-only alias of the maximum until B13.4's contract sync). The item form takes only a category, its attribute values and the range; the name is derived (B13.20, B13.21).
+- Base price range (min and max): Built (section 4; `selling_price` stays a read-only alias of the maximum until B13.4's contract sync). The item form takes only a category, its attribute values and the range (B13.20); the item name is the typed Name, a built-in locked attribute of every category together with Brand (B18.1, CR18; the system-made name of B13.21 is reversed).
 - Cost: recorded at goods receipt, stored in a separate table as average cost, never serialised for BA, FS (Built).
 - Reorder level per item per location and optional bin label on stock rows (Built).
 
@@ -70,7 +70,7 @@ Attribute definitions are relational (`Attribute` table); attribute values are J
 
 ### 3.6 Bulk import and export
 
-- Built: CSV import with dry run, row-numbered error report and opening balances written through the stock service. Columns beyond the base ones are attribute keys of the row's category (B11.3: no hard-coded legacy columns; a header that matches no attribute is refused, a row naming an attribute its category lacks is a row error; B14.10 completes the format). It still carries `brand` and a single `selling_price`.
+- Built: CSV import with dry run, row-numbered error report and opening balances written through the stock service. Columns beyond the base ones are attribute keys of the row's category (B11.3: no hard-coded legacy columns; a header that matches no attribute is refused, a row naming an attribute its category lacks is a row error; B14.10 completes the format). B18.1 (CR18) brings the `name` and `brand` columns back as the built-in attributes; a single `selling_price` is not accepted.
 - Planned (B14.10): generic import with category plus attribute keys and price min and max, no hard-coded columns. Planned (B14.9): block or flag opening-balance imports at branches because they create branch stock with no warehouse source.
 - **CR10 review flow (Built, B17.2):** `POST /item-imports/review/` sorts the rows into ready, to fix and duplicates and writes nothing; `POST /item-imports/confirm/` takes the reviewed and corrected rows, checks them all again, drops duplicates again and imports in one transaction, or imports nothing when a row is still incomplete. No state is kept between the steps. The one-step `POST /item-imports/` is unchanged. "Duplicate" = the same SKU, or without a SKU the same category and attribute values (case and spaces ignored); price, quantity and cost are not part of the identity (OQ-B17-4).
 - **CR14 role-scoped assignment (Built, B17.5):** `roles/constants.py` holds the permissions each role may hold and the location kind it takes; the server refuses anything else and `GET /users/assignment-rules/` publishes it for the user screens.
