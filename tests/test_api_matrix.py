@@ -275,6 +275,92 @@ def _service_job(w: dict[str, Any]) -> int:
     return int(job.pk)
 
 
+def _quote_job(w: dict[str, Any], state: str | None, *, job_status: str = "diagnosing") -> int:
+    """The matrix job with exactly one quote revision in `state` (none when None), job in `job_status`."""
+    from decimal import Decimal as D
+
+    from services.models import ServiceJob, ServiceQuote, ServiceQuoteLine
+
+    job_id = _service_job(w)
+    ServiceQuoteLine.objects.filter(quote__job_id=job_id).delete()
+    ServiceQuote.objects.filter(job_id=job_id).delete()
+    ServiceJob.objects.filter(pk=job_id).update(status=job_status)
+    if state is not None:
+        job = ServiceJob.objects.get(pk=job_id)
+        quote = ServiceQuote.objects.create(
+            job=job,
+            revision=1,
+            state=state,
+            total=D("100.00"),
+            subtotal=D("100.00"),
+            created_by=w["users"][BA],
+            valid_until=_accra_today() + _days(10),
+        )
+        ServiceQuoteLine.objects.create(
+            quote=quote,
+            line_type="labour",
+            description="Matrix",
+            quantity=1,
+            unit_price=D("100.00"),
+            line_total=D("100.00"),
+        )
+    return job_id
+
+
+def _days(n: int) -> Any:
+    from datetime import timedelta
+
+    return timedelta(days=n)
+
+
+def _accra_today() -> Any:
+    from inventory.pricing import accra_today
+
+    return accra_today()
+
+
+def _part_job(w: dict[str, Any]) -> tuple[int, int, int]:
+    """(job id, a part on it with 100 units outstanding, the stock item id): job at branch A, in progress."""
+    from inventory.models import Item, ItemStatus
+    from services.models import ServiceJob, ServiceJobPart, ServicePartReturn
+    from stock_ledger.models import Bucket, MovementType, SourceType
+    from stock_ledger.services import StockChange, post_stock_changes
+
+    job_id = _service_job(w)
+    ServiceJob.objects.filter(pk=job_id).update(status="in_progress")
+    item, _ = Item.objects.get_or_create(
+        sku="MATRIX-PART",
+        defaults={"name": "Matrix part", "category": w["item"].category, "status": ItemStatus.ACTIVE},
+    )
+    if not item.balances.filter(location=w["a"], on_hand__gte=1000).exists():
+        post_stock_changes(
+            [
+                StockChange(
+                    location=w["a"],
+                    item=item,
+                    bucket=Bucket.ON_HAND,
+                    delta=1000,
+                    movement_type=MovementType.OPENING_BALANCE,
+                    source_type=SourceType.CSV_IMPORT,
+                    source_id=880_000 + item.balances.count(),
+                    source_line_id=1,
+                )
+            ],
+            actor=None,
+        )
+    ServicePartReturn.objects.filter(part__job_id=job_id).delete()
+    ServiceJobPart.objects.filter(job_id=job_id).delete()
+    part = ServiceJobPart.objects.create(
+        job_id=job_id,
+        item=item,
+        location=w["a"],
+        quantity=100,
+        unit_cost=Decimal("5.0000"),
+        issued_by=w["users"][BA],
+    )
+    return job_id, int(part.pk), int(item.pk)
+
+
 def _job_body(w: dict[str, Any], role: str) -> dict[str, Any]:
     from services.models import ServiceCustomerBranch, ServiceType
 
@@ -1077,6 +1163,111 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
             {"is_hidden": True},
             "json",
         ),
+    ),
+    # contract 1.12.0 (BST1.3)
+    ("GET", "/api/v1/store-settings/"): ({SA}, lambda w, r: ("/api/v1/store-settings/", None, "json")),
+    ("PATCH", "/api/v1/store-settings/"): (
+        {SA},
+        lambda w, r: ("/api/v1/store-settings/", {"cash_max_open_orders": 3}, "json"),
+    ),
+    ("GET", "/api/v1/store-settings/branches/"): (
+        {SA},
+        lambda w, r: ("/api/v1/store-settings/branches/", None, "json"),
+    ),
+    ("GET", "/api/v1/store-settings/branches/{location_id}/"): (
+        {SA},
+        lambda w, r: (f"/api/v1/store-settings/branches/{w['a'].pk}/", None, "json"),
+    ),
+    ("PATCH", "/api/v1/store-settings/branches/{location_id}/"): (
+        {SA},
+        lambda w, r: (
+            f"/api/v1/store-settings/branches/{w['a'].pk}/",
+            {"opening_hours": [{"day": 0, "opens": "09:00", "closes": "18:00"}]},
+            "json",
+        ),
+    ),
+    # contract 1.13.0 (BSV1.4)
+    ("GET", "/api/v1/service-jobs/{id}/quotes/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (f"/api/v1/service-jobs/{_quote_job(w, 'draft')}/quotes/", None, "json"),
+    ),
+    ("POST", "/api/v1/service-jobs/{id}/quotes/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (
+            f"/api/v1/service-jobs/{_quote_job(w, None)}/quotes/",
+            {
+                "lines": [
+                    {"line_type": "labour", "description": "Matrix", "quantity": 1, "unit_price": "10.00"}
+                ]
+            },
+            "json",
+        ),
+    ),
+    ("GET", "/api/v1/service-jobs/{id}/quotes/{revision}/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (f"/api/v1/service-jobs/{_quote_job(w, 'draft')}/quotes/1/", None, "json"),
+    ),
+    ("PATCH", "/api/v1/service-jobs/{id}/quotes/{revision}/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (
+            f"/api/v1/service-jobs/{_quote_job(w, 'draft')}/quotes/1/",
+            {"reason": "Matrix"},
+            "json",
+        ),
+    ),
+    ("POST", "/api/v1/service-jobs/{id}/quotes/{revision}/issue/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (f"/api/v1/service-jobs/{_quote_job(w, 'draft')}/quotes/1/issue/", {}, "json"),
+    ),
+    ("POST", "/api/v1/service-jobs/{id}/quotes/{revision}/approve/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (
+            f"/api/v1/service-jobs/{_quote_job(w, 'issued', job_status='quoted')}/quotes/1/approve/",
+            {"approved_by_name": "Matrix customer", "method": "phone"},
+            "json",
+        ),
+    ),
+    ("POST", "/api/v1/service-jobs/{id}/quotes/{revision}/decline/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (
+            f"/api/v1/service-jobs/{_quote_job(w, 'issued', job_status='quoted')}/quotes/1/decline/",
+            {"reason": "Matrix"},
+            "json",
+        ),
+    ),
+    # contract 1.14.0 (BSV1.6)
+    ("GET", "/api/v1/service-jobs/{id}/parts/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (f"/api/v1/service-jobs/{_part_job(w)[0]}/parts/", None, "json"),
+    ),
+    ("POST", "/api/v1/service-jobs/{id}/parts/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (
+            f"/api/v1/service-jobs/{_part_job(w)[0]}/parts/",
+            {"item_id": _part_job(w)[2], "quantity": 1},
+            "json",
+        ),
+    ),
+    ("POST", "/api/v1/service-jobs/{id}/parts/{part_id}/return/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (
+            "/api/v1/service-jobs/{}/parts/{}/return/".format(*_part_job(w)[:2]),
+            {"quantity": 1},
+            "json",
+        ),
+    ),
+    ("POST", "/api/v1/service-jobs/{id}/parts/{part_id}/write-off/"): (
+        {SA, WA, BA},
+        lambda w, r: (
+            "/api/v1/service-jobs/{}/parts/{}/write-off/".format(*_part_job(w)[:2]),
+            {"reason": "Matrix"},
+            "json",
+        ),
+    ),
+    # contract 1.15.0 (BSV1.7)
+    ("GET", "/api/v1/service-jobs/{id}/events/"): (
+        {SA, WA, BA},
+        lambda w, r: (f"/api/v1/service-jobs/{_service_job(w)}/events/", None, "json"),
     ),
 }
 # login is exercised by its own test (it needs the user's login id, and cannot be run while logged in)
