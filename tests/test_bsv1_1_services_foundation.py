@@ -258,12 +258,20 @@ def test_the_services_migration_only_creates_things() -> None:
     alter, rename or drop anything that exists, and touch no other app's table."""
     loader = MigrationLoader(connection)
     allowed = {"CreateModel", "AddField", "AddConstraint", "AddIndex", "RunSQL"}
+    # BSV1.4 widened one CHECK (the allowed timeline kinds: added `quote` and `part`). Dropping and re-adding
+    # a CHECK that now allows more values changes no data and no column; nothing else may do this.
+    widen = {"RemoveConstraint", "AlterField", "AddConstraint"}
     seen = 0
-    for (app, _name), migration in loader.disk_migrations.items():
+    for (app, name), migration in loader.disk_migrations.items():
         if app != "services":
             continue
         for op in migration.operations:
             seen += 1
+            if name == "0003_bsv1_4_timeline_kinds":
+                assert (
+                    type(op).__name__ in widen and getattr(op, "model_name", "") == "servicetimelineentry"
+                ), op
+                continue
             assert type(op).__name__ in allowed, op
             if hasattr(op, "model_name"):
                 # AddField / AddConstraint only on models this app created itself

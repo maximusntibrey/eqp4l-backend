@@ -1,10 +1,15 @@
 openapi: 3.0.3
 info:
   title: Payless4Laptops Inventory API
-  version: 1.11.0
+  version: 1.16.0
   description: |
     Contract-first API for Sprint 1 (B1.3). Published before the code; from B2 onward the
     drf-spectacular generated schema must match this file. Changes need owner approval.
+    v1.16.0 (BSV1.6 follow-up, CR16, additive: `cost_known` on a job part, false when the item had no cost row so unit_cost 0.00 is a placeholder, not a real cost; see the changelog)
+    v1.15.0 (BSV1.7, CR16, additive: role-gated cost and margin on the job (Super Admin, Warehouse Admin, own-branch Branch Admin), the audit trail of a job; see the changelog)
+    v1.14.0 (BSV1.6, CR16, additive: parts issued from stock to a service job and returned, written off; new stock movement reasons service_job_issue and service_job_return; see the changelog)
+    v1.13.0 (BSV1.4, CR16, additive: quote revisions, issue, approval record (incl. verbal under a threshold), decline and expiry for service jobs; see the changelog)
+    v1.12.0 (BST1.3, CR17, additive: store settings, global and per branch (pickup, opening hours, reservation window, cash rules, contacts), audited; see the changelog)
     v1.11.0 (BST5.1, CR17, additive: store CMS (banners, slides, promos, announcement bar, collections, pages) with schedule, preview, image upload and rollback; see the changelog)
     v1.10.0 (BSV1.3, CR16, additive: service jobs, the state machine and its single transition endpoint; see the changelog)
     v1.9.0 (BSV1.2, CR16, additive: service customers and the service type catalogue; see the changelog)
@@ -4137,6 +4142,434 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '409': {$ref: '#/components/responses/Conflict'}
 
+  /api/v1/store-settings/:
+    get:
+      tags: [store]
+      operationId: storeSettingsRetrieve
+      summary: Read the global store settings
+      description: BST1.3 (CR17). Reservation window for unpaid online orders, the cash-on-pickup rules and the store's contact details. With no row yet the defaults are shown and nothing is written.
+      x-permission: SA (matrix S7, shop.settings.manage; Website Admin holds it too)
+      responses:
+        '200':
+          description: The settings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StoreSettings'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    patch:
+      tags: [store]
+      operationId: storeSettingsUpdate
+      summary: Change the global store settings
+      description: BST1.3 (CR17). Send at least one field. Every change is audited with the old and new values (`store_setting_changed`); a change that changes nothing writes no audit row.
+      x-permission: SA (matrix S7, shop.settings.manage; Website Admin holds it too)
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StoreSettingsUpdate'}
+      responses:
+        '200':
+          description: The settings after the change.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StoreSettings'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/store-settings/branches/:
+    get:
+      tags: [store]
+      operationId: branchStoreSettingsList
+      summary: Pickup settings of every active branch
+      description: BST1.3 (CR17). Warehouses and inactive branches are not listed. A branch with no saved row shows pickup off and no hours.
+      x-permission: SA (matrix S7, shop.settings.manage; Website Admin holds it too)
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+      responses:
+        '200':
+          description: Page of branches.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, page, page_size, next, previous, results]
+                properties:
+                  count: {type: integer}
+                  page: {type: integer}
+                  page_size: {type: integer}
+                  next: {type: string, nullable: true}
+                  previous: {type: string, nullable: true}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/BranchStoreSettings'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/store-settings/branches/{location_id}/:
+    get:
+      tags: [store]
+      operationId: branchStoreSettingsRetrieve
+      summary: Pickup settings of one branch
+      description: BST1.3 (CR17). 404 for a warehouse, an inactive branch or an unknown id.
+      x-permission: SA (matrix S7, shop.settings.manage; Website Admin holds it too)
+      parameters:
+        - {name: location_id, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200':
+          description: The branch's settings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BranchStoreSettings'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    patch:
+      tags: [store]
+      operationId: branchStoreSettingsUpdate
+      summary: Change pickup and opening hours of one branch
+      description: BST1.3 (CR17). Pickup can be switched on only while the branch has opening hours, and the hours cannot be emptied while pickup is on (400). Hours are kept in day order. Audited as `branch_store_setting_changed` in that branch.
+      x-permission: SA (matrix S7, shop.settings.manage; Website Admin holds it too)
+      parameters:
+        - {name: location_id, in: path, required: true, schema: {type: integer}}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BranchStoreSettingsUpdate'}
+      responses:
+        '200':
+          description: The branch's settings after the change.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BranchStoreSettings'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/service-jobs/{id}/quotes/:
+    get:
+      tags: [services]
+      operationId: serviceQuotesList
+      summary: Quote revisions of a job, newest first
+      description: 'BSV1.4 (CR16). Every revision with its lines, state and approval record. `is_current` marks the one the job is waiting on or working under; `expired` is true for an issued revision past its validity date. Out-of-scope job is 404. 404 while the module is off.'
+      x-permission: 'SA, WA, BA own branch, FS own working branch (matrix V1, services.view)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+      responses:
+        '200':
+          description: Page of revisions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, page, page_size, next, previous, results]
+                properties:
+                  count: {type: integer}
+                  page: {type: integer}
+                  page_size: {type: integer}
+                  next: {type: string, nullable: true}
+                  previous: {type: string, nullable: true}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/ServiceQuote'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    post:
+      tags: [services]
+      operationId: serviceQuoteCreate
+      summary: Start a quote revision (a draft)
+      description: 'BSV1.4 (CR16). Only while the job is diagnosing or quoted, and only one draft at a time (409 `draft_exists`). Revision 1 is numbered SQ-<job>-1; a later revision needs a `reason` and, unless `lines` are sent, copies the latest revision''s lines. Lines are customer prices (labour, part, vendor fee pass-through, other); a negative price only on a discount line with a reason. Never carries cost.'
+      x-permission: 'SA, WA, BA own branch, FS own working branch (matrix V2, services.manage)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceQuoteCreate'}
+      responses:
+        '201':
+          description: The new draft.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceQuote'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/service-jobs/{id}/quotes/{revision}/:
+    get:
+      tags: [services]
+      operationId: serviceQuoteRetrieve
+      summary: One quote revision
+      description: 'BSV1.4 (CR16). 404 for an unknown revision or an out-of-scope job.'
+      x-permission: 'SA, WA, BA own branch, FS own working branch (matrix V1, services.view)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: revision, in: path, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200':
+          description: The revision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceQuote'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    patch:
+      tags: [services]
+      operationId: serviceQuoteUpdate
+      summary: Edit a draft revision
+      description: 'BSV1.4 (CR16). Draft only: `lines` replaces every line, and totals are recomputed (tax on taxable lines while tax is on in Services settings, rounded half up to the cent). An issued revision is frozen: 409 `quote_frozen`; write a new revision instead.'
+      x-permission: 'SA, WA, BA own branch, FS own working branch (matrix V2, services.manage)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: revision, in: path, required: true, schema: {type: integer, minimum: 1}}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceQuoteUpdate'}
+      responses:
+        '200':
+          description: The draft after the change.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceQuote'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/service-jobs/{id}/quotes/{revision}/issue/:
+    post:
+      tags: [services]
+      operationId: serviceQuoteIssue
+      summary: Issue a revision
+      description: 'BSV1.4 (CR16). Freezes the revision and stores its totals as a snapshot. Needs at least one line; a zero total needs `no_charge` with a reason and every line at 0.00 (400). Validity defaults to today plus the quote validity days setting (Africa/Accra). Earlier issued or approved revisions become superseded. Audited as `service_quote_issued` and `service_quote_superseded`.'
+      x-permission: 'SA, WA, BA own branch, FS own working branch (matrix V2, services.manage)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: revision, in: path, required: true, schema: {type: integer, minimum: 1}}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '200':
+          description: The issued revision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceQuote'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/service-jobs/{id}/quotes/{revision}/approve/:
+    post:
+      tags: [services]
+      operationId: serviceQuoteApprove
+      summary: Record the customer''s approval of a revision
+      description: 'BSV1.4 (CR16). Staff record who approved, how and when on the customer''s behalf. Only the current issued revision of a quoted job; an expired one is 409 `quote_expired` (issue a new revision). `walk_in_verbal` needs a `note` and a total at or under the verbal approval threshold in Services settings (0 = off): 409 `verbal_not_allowed`. The audit row names the staff user and the method, never the customer''s name. The job then moves with the transition endpoint.'
+      x-permission: 'SA, WA, BA own branch, FS own working branch (matrix V2, services.manage)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: revision, in: path, required: true, schema: {type: integer, minimum: 1}}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceQuoteApprove'}
+      responses:
+        '200':
+          description: The approved revision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceQuote'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/service-jobs/{id}/quotes/{revision}/decline/:
+    post:
+      tags: [services]
+      operationId: serviceQuoteDecline
+      summary: Record that the customer declined a revision
+      description: 'BSV1.4 (CR16). Current issued revision only; `reason` required. The job is then declined, or given a new revision, through its own endpoints.'
+      x-permission: 'SA, WA, BA own branch, FS own working branch (matrix V2, services.manage)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: revision, in: path, required: true, schema: {type: integer, minimum: 1}}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceQuoteDecline'}
+      responses:
+        '200':
+          description: The declined revision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceQuote'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/service-jobs/{id}/parts/:
+    get:
+      tags: [services]
+      operationId: serviceJobPartsList
+      summary: Parts issued to a job
+      description: 'BSV1.6 (CR16). Each part with its returns. `unit_cost` (the average cost when it was issued) and `line_cost` (the cost of what stayed on the job) are present for Super Admin, Warehouse Admin and Branch Admin only; for Front Staff the keys are absent.'
+      x-permission: 'SA, WA, BA own branch, FS own working branch (matrix V1, services.view); cost fields SA, WA, BA only'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+      responses:
+        '200':
+          description: Page of parts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, page, page_size, next, previous, results]
+                properties:
+                  count: {type: integer}
+                  page: {type: integer}
+                  page_size: {type: integer}
+                  next: {type: string, nullable: true}
+                  previous: {type: string, nullable: true}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/ServiceJobPart'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    post:
+      tags: [services]
+      operationId: serviceJobPartIssue
+      summary: Issue a part from stock to a job
+      description: 'BSV1.6 (CR16). Takes the quantity from the job''s own branch through the stock service (movement `service_job_issue`, ledger and audit rows in one transaction). Short stock is 409 `insufficient_stock` and nothing is written; stock never goes negative. Only while the job is diagnosing, quoted, approved, in progress or at a vendor (409 `parts_not_allowed`). The cost is a snapshot of the average cost at issue.'
+      x-permission: 'SA, WA, BA own branch, FS own working branch (matrix V2, services.manage)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceJobPartIssue'}
+      responses:
+        '201':
+          description: The part on the job.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceJobPart'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/service-jobs/{id}/parts/{part_id}/return/:
+    post:
+      tags: [services]
+      operationId: serviceJobPartReturn
+      summary: Return an unused part to stock
+      description: 'BSV1.6 (CR16). Puts the quantity back at the branch it came from (movement `service_job_return`, linked to the issue row). Never more than is still on the job: 409 `return_exceeds_issue`. A written-off part is 409 `part_written_off`; a collected job is 409 `job_closed`. A part can come back in several steps.'
+      x-permission: 'SA, WA, BA own branch, FS own working branch (matrix V2, services.manage)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: part_id, in: path, required: true, schema: {type: integer}}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceJobPartReturnInput'}
+      responses:
+        '200':
+          description: The part after the return.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceJobPart'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/service-jobs/{id}/parts/{part_id}/write-off/:
+    post:
+      tags: [services]
+      operationId: serviceJobPartWriteOff
+      summary: Write off what is left of a part
+      description: 'BSV1.6 (CR16). Admin roles only, with a reason. The stock already left on issue, so nothing moves; the cost stays on the job and the part no longer blocks cancelling. 409 `nothing_to_write_off` when all of it was returned or written off.'
+      x-permission: 'SA, WA, BA own branch (matrix V2, services.manage; Front Staff 403)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: part_id, in: path, required: true, schema: {type: integer}}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceJobPartWriteOff'}
+      responses:
+        '200':
+          description: The written-off part.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceJobPart'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/service-jobs/{id}/events/:
+    get:
+      tags: [services]
+      operationId: serviceJobEventsList
+      summary: The audit trail of one job
+      description: 'BSV1.7 (CR16). The job''s own events (created, status changed, edited, provider, parts), its quotes'' events and the stock postings of its parts, newest first. Metadata only (who, role, what, when): never before or after values, cost or customer details. Needs the audit right as well as services: Front Staff, Central Warehouse and Website Admin get 403. Out-of-scope job is 404.'
+      x-permission: 'SA, WA, BA own branch (matrix V6, services.view and activity.view); FS 403'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+      responses:
+        '200':
+          description: Page of events.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, page, page_size, next, previous, results]
+                properties:
+                  count: {type: integer}
+                  page: {type: integer}
+                  page_size: {type: integer}
+                  next: {type: string, nullable: true}
+                  previous: {type: string, nullable: true}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/ActivityEvent'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
 components:
   securitySchemes:
     sessionAuth:
@@ -4819,7 +5252,7 @@ components:
         max_price: {allOf: [{$ref: '#/components/schemas/Money'}], nullable: true, description: 'B14.7: the maximum (list) price at that location; null while the item has no price. Never a minimum.'}
     MovementType:
       type: string
-      enum: [supplier_receipt, opening_balance, dispatch, dispatch_receipt, resolution_return, resolution_loss, resolution_damage, sale, sale_cancellation, dispatch_return, adjustment_damage, adjustment_loss, adjustment_found, adjustment_count, adjustment_reversal]
+      enum: [supplier_receipt, opening_balance, dispatch, dispatch_receipt, resolution_return, resolution_loss, resolution_damage, sale, sale_cancellation, dispatch_return, adjustment_damage, adjustment_loss, adjustment_found, adjustment_count, adjustment_reversal, service_job_issue, service_job_return]
     StockMovement:
       type: object
       required: [id, created_at, location_id, location_name, item_id, sku, item_name, bucket, quantity_delta, balance_after, movement_type, source_type, source_ref, actor_login_id, note]
@@ -4835,7 +5268,7 @@ components:
         quantity_delta: {type: integer, description: 'Signed, never zero.'}
         balance_after: {type: integer, minimum: 0}
         movement_type: {$ref: '#/components/schemas/MovementType'}
-        source_type: {type: string, enum: [goods_receipt, dispatch, dispatch_resolution, sale, sale_cancellation, csv_import, stock_adjustment]}
+        source_type: {type: string, enum: [goods_receipt, dispatch, dispatch_resolution, sale, sale_cancellation, csv_import, stock_adjustment, service_job]}
         source_ref: {type: string, description: 'Public reference of the source, e.g. GRN-000001. May be empty.'}
         actor_login_id: {type: string, description: Empty for system postings.}
         note: {type: string}
@@ -6209,7 +6642,7 @@ components:
       required: [id, kind, from_status, to_status, reason, data, actor_name, actor_role, created_at]
       properties:
         id: {type: integer}
-        kind: {type: string, enum: [created, status, provider, edit, note]}
+        kind: {type: string, enum: [created, status, provider, edit, note, quote, part]}
         from_status: {type: string}
         to_status: {type: string}
         reason: {type: string}
@@ -6278,6 +6711,9 @@ components:
             timeline:
               type: array
               items: {$ref: '#/components/schemas/ServiceTimelineEntry'}
+            cost:
+              allOf: [{$ref: '#/components/schemas/ServiceJobCost'}]
+              description: 'Absent for Front Staff and every role without cost rights. `other_costs` (job cost lines) is Super Admin and Warehouse Admin only.'
     ServiceJobCreate:
       type: object
       required: [customer_id, service_type_id, device_description, fault_reported]
@@ -6454,3 +6890,182 @@ components:
         promos: {type: array, items: {$ref: '#/components/schemas/PublicCmsBlock'}}
         collections: {type: array, items: {$ref: '#/components/schemas/PublicCmsBlock'}}
         pages: {type: array, items: {$ref: '#/components/schemas/PublicCmsBlock'}, description: 'Without their body: read a page at /public/pages/{slug}/.'}
+    StoreSettings:
+      type: object
+      required: [unpaid_hold_minutes, cash_requires_verified_account, cash_max_open_orders, cash_no_show_strike_limit, contact_phone, contact_email, contact_address, updated_at]
+      properties:
+        unpaid_hold_minutes: {type: integer, minimum: 5, maximum: 1440, description: How long an unpaid online-payment order holds stock (default 120).}
+        cash_requires_verified_account: {type: boolean}
+        cash_max_open_orders: {type: integer, minimum: 1, maximum: 10, description: Open cash-on-pickup orders one customer may have (default 2).}
+        cash_no_show_strike_limit: {type: integer, minimum: 1, maximum: 20, description: No-shows after which cash on pickup is removed for a customer (default 3; open question OQ-BST1-3).}
+        contact_phone: {type: string, maxLength: 30}
+        contact_email: {type: string, maxLength: 254}
+        contact_address: {type: string, maxLength: 300}
+        updated_at: {type: string, format: date-time, nullable: true}
+    StoreSettingsUpdate:
+      type: object
+      properties:
+        unpaid_hold_minutes: {type: integer, minimum: 5, maximum: 1440}
+        cash_requires_verified_account: {type: boolean}
+        cash_max_open_orders: {type: integer, minimum: 1, maximum: 10}
+        cash_no_show_strike_limit: {type: integer, minimum: 1, maximum: 20}
+        contact_phone: {type: string, maxLength: 30}
+        contact_email: {type: string, format: email, maxLength: 254}
+        contact_address: {type: string, maxLength: 300}
+    OpeningHoursEntry:
+      type: object
+      required: [day, opens, closes]
+      properties:
+        day: {type: integer, minimum: 0, maximum: 6, description: 0 Monday to 6 Sunday.}
+        opens: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', example: '09:00', description: 'HH:MM, 24 hours, Africa/Accra.'}
+        closes: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', example: '18:00', description: Later than `opens`.}
+    BranchStoreSettings:
+      type: object
+      required: [location_id, location_name, pickup_enabled, opening_hours, updated_at]
+      properties:
+        location_id: {type: integer}
+        location_name: {type: string}
+        pickup_enabled: {type: boolean}
+        opening_hours: {type: array, items: {$ref: '#/components/schemas/OpeningHoursEntry'}, description: One entry per open day; a day without an entry is closed.}
+        updated_at: {type: string, format: date-time, nullable: true}
+    BranchStoreSettingsUpdate:
+      type: object
+      properties:
+        pickup_enabled: {type: boolean}
+        opening_hours: {type: array, items: {$ref: '#/components/schemas/OpeningHoursEntry'}}
+    ServiceQuoteLineInput:
+      type: object
+      required: [line_type, description, quantity, unit_price]
+      properties:
+        line_type: {type: string, enum: [labour, part, vendor_fee_passthrough, other]}
+        description: {type: string, minLength: 1, maxLength: 300}
+        quantity: {type: integer, minimum: 1, maximum: 100000}
+        unit_price: {type: string, example: '400.00', description: 'Up to 9 digits, 2 decimals. Negative only when `is_discount` is true.'}
+        item_id: {type: integer, nullable: true, description: 'Optional stock item for a part line.'}
+        taxable: {type: boolean, default: true}
+        is_discount: {type: boolean, default: false}
+        discount_reason: {type: string, maxLength: 200, description: Required on a discount line.}
+    ServiceQuoteLine:
+      type: object
+      required: [id, line_type, description, quantity, unit_price, line_total, item_id, taxable, is_discount, discount_reason]
+      properties:
+        id: {type: integer}
+        line_type: {type: string, enum: [labour, part, vendor_fee_passthrough, other]}
+        description: {type: string}
+        quantity: {type: integer}
+        unit_price: {type: string, example: '400.00'}
+        line_total: {type: string, example: '400.00'}
+        item_id: {type: integer, nullable: true}
+        taxable: {type: boolean}
+        is_discount: {type: boolean}
+        discount_reason: {type: string}
+    ServiceQuoteCreate:
+      type: object
+      properties:
+        reason: {type: string, maxLength: 300, description: 'Required from revision 2; for a no-charge quote, why.'}
+        valid_until: {type: string, format: date, nullable: true}
+        no_charge: {type: boolean}
+        lines: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/ServiceQuoteLineInput'}}
+    ServiceQuoteUpdate:
+      type: object
+      properties:
+        reason: {type: string, maxLength: 300}
+        valid_until: {type: string, format: date, nullable: true}
+        no_charge: {type: boolean}
+        lines: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/ServiceQuoteLineInput'}}
+    ServiceQuoteApprove:
+      type: object
+      required: [approved_by_name, method]
+      properties:
+        approved_by_name: {type: string, minLength: 1, maxLength: 120}
+        method: {type: string, enum: [in_person, phone, message, written, walk_in_verbal]}
+        note: {type: string, maxLength: 300}
+    ServiceQuoteDecline:
+      type: object
+      required: [reason]
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 300}
+    ServiceQuote:
+      type: object
+      required: [id, number, job_id, revision, state, is_current, expired, reason, no_charge, subtotal, tax, total, valid_until, created_by_name, created_at, issued_at, approved_by_name, approval_method, approval_recorded_by_name, approved_at, approval_note, lines]
+      properties:
+        id: {type: integer}
+        number: {type: string, example: SQ-0001-1}
+        job_id: {type: integer}
+        revision: {type: integer}
+        state: {$ref: '#/components/schemas/ServiceQuoteState'}
+        is_current: {type: boolean}
+        expired: {type: boolean}
+        reason: {type: string}
+        no_charge: {type: boolean}
+        subtotal: {$ref: '#/components/schemas/Money'}
+        tax: {$ref: '#/components/schemas/Money'}
+        total: {$ref: '#/components/schemas/Money'}
+        valid_until: {type: string, format: date, nullable: true}
+        created_by_name: {type: string}
+        created_at: {type: string, format: date-time}
+        issued_at: {type: string, format: date-time, nullable: true}
+        approved_by_name: {type: string}
+        approval_method: {type: string, enum: ['', in_person, phone, message, written, walk_in_verbal]}
+        approval_recorded_by_name: {type: string, nullable: true}
+        approved_at: {type: string, format: date-time, nullable: true}
+        approval_note: {type: string}
+        lines: {type: array, items: {$ref: '#/components/schemas/ServiceQuoteLine'}}
+    ServiceJobPartIssue:
+      type: object
+      required: [item_id, quantity]
+      properties:
+        item_id: {type: integer, minimum: 1}
+        quantity: {type: integer, minimum: 1, maximum: 100000}
+    ServiceJobPartReturnInput:
+      type: object
+      required: [quantity]
+      properties:
+        quantity: {type: integer, minimum: 1, maximum: 100000}
+        reason: {type: string, maxLength: 200}
+    ServiceJobPartWriteOff:
+      type: object
+      required: [reason]
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 200}
+    ServiceJobPartReturn:
+      type: object
+      required: [id, quantity, reason, returned_by_name, returned_at]
+      properties:
+        id: {type: integer}
+        quantity: {type: integer}
+        reason: {type: string}
+        returned_by_name: {type: string}
+        returned_at: {type: string, format: date-time}
+    ServiceJobPart:
+      type: object
+      required: [id, job_id, item_id, sku, item_name, location_id, location_name, quantity, returned_quantity, outstanding_quantity, written_off, written_off_reason, issued_by_name, issued_at, returns]
+      properties:
+        id: {type: integer}
+        job_id: {type: integer}
+        item_id: {type: integer}
+        sku: {type: string}
+        item_name: {type: string}
+        location_id: {type: integer}
+        location_name: {type: string}
+        quantity: {type: integer, description: Issued quantity.}
+        returned_quantity: {type: integer}
+        outstanding_quantity: {type: integer, description: Still on the job (0 once written off).}
+        written_off: {type: boolean}
+        written_off_reason: {type: string}
+        issued_by_name: {type: string}
+        issued_at: {type: string, format: date-time}
+        returns: {type: array, items: {$ref: '#/components/schemas/ServiceJobPartReturn'}}
+        unit_cost: {$ref: '#/components/schemas/Money'}
+        line_cost: {$ref: '#/components/schemas/Money'}
+        cost_known: {type: boolean, description: 'False when the item had no cost row at issue: unit_cost and line_cost 0.00 are then a placeholder, not a real cost. Present with unit_cost and line_cost only.'}
+    ServiceJobCost:
+      type: object
+      description: 'Cost and margin of a job: margin = charge - parts cost - vendor fees - job cost lines. Labour has no cost (plan decision 5). Present only for Super Admin, Warehouse Admin and Branch Admin (own-branch jobs).'
+      required: [parts_cost, vendor_fee, total_cost, margin]
+      properties:
+        parts_cost: {$ref: '#/components/schemas/Money'}
+        vendor_fee: {$ref: '#/components/schemas/Money'}
+        other_costs: {$ref: '#/components/schemas/Money'}
+        total_cost: {$ref: '#/components/schemas/Money'}
+        margin: {type: string, example: '638.78', description: 'Charge minus total cost; may be negative (a warranty return is negative by design).'}

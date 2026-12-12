@@ -5,6 +5,7 @@ from typing import Any
 from rest_framework import serializers
 
 from customers.models import Customer
+from roles import constants as c
 from services import money
 from services.models import (
     JobStatus,
@@ -197,8 +198,39 @@ class ServiceJobSerializer(serializers.Serializer[Any]):
         return [str(t) for t in allowed_targets(obj, self.context.get("role"))]
 
 
+COST_ROLES = frozenset({c.SUPER_ADMIN, c.WAREHOUSE_ADMIN, c.BRANCH_ADMIN})  # plan section 6, decision 11
+OTHER_COST_ROLES = frozenset({c.SUPER_ADMIN, c.WAREHOUSE_ADMIN})  # plan 3.8: job cost lines, SA and WA
+
+
+class JobCostSerializer(serializers.Serializer[Any]):
+    parts_cost = serializers.CharField()
+    vendor_fee = serializers.CharField()
+    other_costs = serializers.CharField(required=False)
+    total_cost = serializers.CharField()
+    margin = serializers.CharField()
+
+
 class ServiceJobDetailSerializer(ServiceJobSerializer):
     timeline = TimelineEntrySerializer(many=True, read_only=True)
+    cost = serializers.SerializerMethodField()
+
+    def get_cost(self, obj: ServiceJob) -> dict[str, str] | None:
+        """Role-gated (BSV1.7): Super Admin and Warehouse Admin see everything; a Branch Admin sees parts,
+        vendor fees, total and margin of own-branch jobs (scope already limits them to those) but not the
+        job cost lines; Front Staff and every other role get no `cost` key at all."""
+        role = self.context.get("role")
+        if role not in COST_ROLES:
+            return None
+        figures = {k: str(v) for k, v in money.cost_summary(obj).items()}
+        if role not in OTHER_COST_ROLES:
+            figures.pop("other_costs")
+        return figures
+
+    def to_representation(self, instance: ServiceJob) -> dict[str, Any]:
+        data = dict(super().to_representation(instance))
+        if data.get("cost") is None:
+            data.pop("cost", None)
+        return data
 
 
 class JobFieldsMixin(serializers.Serializer[object]):

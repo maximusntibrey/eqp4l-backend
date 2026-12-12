@@ -346,6 +346,8 @@ class ServiceJobPart(models.Model):
     quantity = models.PositiveIntegerField()
     returned_quantity = models.PositiveIntegerField(default=0)
     unit_cost = models.DecimalField(max_digits=12, decimal_places=4)  # average cost snapshot at issue
+    # False: the item had no cost row at issue, so unit_cost 0 is a placeholder.
+    cost_known = models.BooleanField(default=True)
     issued_by = models.ForeignKey(USER, on_delete=models.PROTECT, related_name="+")
     issued_at = models.DateTimeField(default=timezone.now)
     written_off_reason = models.CharField(max_length=200, blank=True, default="")
@@ -358,6 +360,23 @@ class ServiceJobPart(models.Model):
                 name="service_parts_return_le_qty",
             ),
         ]
+
+
+class ServicePartReturn(models.Model):
+    """One return of an issued part to stock (BSV1.6). Its id is the ledger line of the return movement, so a
+    part can come back in several steps and each step posts exactly once."""
+
+    part = models.ForeignKey(ServiceJobPart, on_delete=models.PROTECT, related_name="returns")
+    quantity = models.PositiveIntegerField()
+    reason = models.CharField(max_length=200, blank=True, default="")
+    returned_by = models.ForeignKey(USER, on_delete=models.PROTECT, related_name="+")
+    returned_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(quantity__gte=1), name="service_part_returns_positive")
+        ]
+        ordering = ["returned_at", "id"]
 
 
 class HandoffOutcome(models.TextChoices):
@@ -505,6 +524,8 @@ class TimelineKind(models.TextChoices):
     PROVIDER = "provider"
     EDIT = "edit"
     NOTE = "note"
+    QUOTE = "quote"  # BSV1.4: a quote revision was issued, approved, declined or superseded
+    PART = "part"  # BSV1.6: a part was issued to the job or returned to stock
 
 
 class ServiceTimelineEntry(AppendOnlyModel):
