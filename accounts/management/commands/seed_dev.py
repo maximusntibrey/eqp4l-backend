@@ -117,6 +117,14 @@ class Command(BaseCommand):
                 user.must_change_password = False
                 user.one_time_password_issued_at = None
                 user.save()
+            elif not user.check_password(passwords[key]) or user.status != UserStatus.ACTIVE:
+                # A database seeded earlier (other .env, a changed or suspended dev login) is brought back in
+                # line with the current .env, so the documented dev logins work. DEBUG only (see handle).
+                user.set_password(passwords[key])
+                user.status = UserStatus.ACTIVE
+                user.must_change_password = False
+                user.one_time_password_issued_at = None
+                user.save()
             users[key] = user
         return users
 

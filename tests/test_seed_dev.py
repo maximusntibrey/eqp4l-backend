@@ -91,3 +91,22 @@ def test_every_stocked_item_has_a_cost_row(seed_env: Any) -> None:
     run_seed()
     stocked = set(StockBalance.objects.values_list("item_id", flat=True))
     assert stocked and stocked <= set(ItemCost.objects.values_list("item_id", flat=True))
+
+
+def test_a_rerun_puts_dev_logins_back_on_the_env_passwords(seed_env: Any) -> None:
+    """Day 19 carry-over: WA-0001 and BA-0001 were refused after .env changed, because only the first run
+    set the passwords. A rerun now fixes the password and the status; nothing else about the user changes."""
+    run_seed()
+    wa = User.objects.get(login_id="WA-0001")
+    wa.set_password("someone-changed-this-1")
+    wa.status = UserStatus.SUSPENDED
+    wa.must_change_password = True
+    wa.save()
+    ba_before = User.objects.get(login_id="BA-0001").password
+    run_seed()
+    wa.refresh_from_db()
+    assert (
+        wa.check_password(PASSWORDS["WA"]) and wa.status == UserStatus.ACTIVE and not wa.must_change_password
+    )
+    assert User.objects.get(login_id="BA-0001").password == ba_before  # a correct one is not rewritten
+    assert User.objects.count() == 4
