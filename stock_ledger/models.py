@@ -30,6 +30,8 @@ class MovementType(models.TextChoices):
     ADJUSTMENT_FOUND = "adjustment_found"
     ADJUSTMENT_COUNT = "adjustment_count"
     ADJUSTMENT_REVERSAL = "adjustment_reversal"  # B16.1: compensates an earlier adjustment, linked to its row
+    SERVICE_JOB_ISSUE = "service_job_issue"  # BSV1.6: a part leaves stock for a service job
+    SERVICE_JOB_RETURN = "service_job_return"  # BSV1.6: an unused part comes back, linked to the issue row
 
 
 class SourceType(models.TextChoices):
@@ -40,6 +42,7 @@ class SourceType(models.TextChoices):
     SALE_CANCELLATION = "sale_cancellation"
     CSV_IMPORT = "csv_import"
     STOCK_ADJUSTMENT = "stock_adjustment"
+    SERVICE_JOB = "service_job"  # BSV1.6: source_id the job, source_line_id the part (issue) or return row
 
 
 class StockMovement(AppendOnlyModel):
