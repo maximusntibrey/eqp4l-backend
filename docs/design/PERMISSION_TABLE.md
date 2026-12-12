@@ -304,7 +304,7 @@ New role **Website Admin** (`website_admin`, WSA): `shop.*` actions and its own 
 | S4 | Cancel and refund online orders | Y | Y | N | N | N | N | `shop.orders.manage` |
 | S5 | Fulfil pickup orders (code, ready, collected, refuse) | Y | N | own branch | own working branch | N | N | `shop.orders.fulfil` |
 | S6 | Online reports | Y | Y | N | N | N | N | `shop.reports.view` |
-| S7 | Store settings | Y | Y | N | N | N | N | `shop.settings.manage` |
+| S7 | Store settings (global and per branch, BST1.3) | Y | Y | N | N | N | N | `shop.settings.manage` |
 
 
 ## D. Services module (CR16, BSV1.1)
@@ -318,3 +318,7 @@ Source: docs/SERVICES_MODULE_PLAN.md section 6. The module is hidden behind `SER
 | V3 | Assign or change the provider (technician or vendor) of a job | Y | Y | own branch | N | N | N | `services.assign` |
 | V4 | Create and edit service types | Y | Y | N | N | N | N | `services.catalog.manage` |
 | V5 | Change Services settings (tolerance, tax, deposit, verbal threshold, abandoned days) | Y | N | N | N | N | N | `services.settings.manage` |
+| V6 | Read a job's audit trail (its events, quotes and part postings; metadata only) | Y | Y | own branch | N | N | N | `services.view` and `activity.view` |
+| V7 | See a job's parts cost, vendor fees and margin (`cost` on the job, `unit_cost` and `line_cost` on a part); the job cost lines (`other_costs`) are SA and WA only | Y | Y | own branch (no `other_costs`) | N | N | N | role-gated serializers, no separate action (decision 11, plan 3.8) |
+| V8 | Write quote revisions, issue them, record or decline the customer's approval; issue and return parts from stock to a job | Y | Y | own branch | own working branch | N | N | `services.manage` |
+| V9 | Write off the rest of an issued part (reason required) | Y | Y | own branch | N | N | N | `services.manage` plus the admin roles of the state machine |

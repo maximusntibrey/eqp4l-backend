@@ -143,3 +143,23 @@ The smoke creates and deactivates real rows (draft item, user, branch, receipt, 
 ## Monitoring
 
 Set `SENTRY_DSN` and `SENTRY_ENVIRONMENT` for a monitored environment. `/health/` must remain accessible and must check both application and database.
+
+## Concurrency load tests (O4.5)
+
+`tests/load_harness.py` and `tests/test_o4_5_load.py`: sales, assignments (dispatches) and goods receipts run at once through the whole request stack (in-process Django test client, one logged-in client and one database connection per worker), then the whole database is reconciled (no negative bucket, reserved within on_hand, every balance equal to its ledger rows). Small by default (150 SKUs, 12 workers, part of the normal check). Staging volume, defined as 3,000 SKUs at the warehouse and two branches (9,000 balance rows):
+
+    docker compose exec -e LOAD_TEST=1 -e LOAD_ITEMS=3000 -e LOAD_WORKERS=24 -e LOAD_HOT_STOCK=50 web pytest tests/test_o4_5_load.py -q --no-cov -s
+
+Result 2026-12-11 (local Docker, PostgreSQL 18, 24 workers, 50 units of a contended SKU, 4x oversubscribed): all passed, no 5xx, every scarce unit went to exactly one caller, a doubly received assignment credited once, 9,003 balance rows reconciled to the ledger.
+
+| Scenario | Requests | req/s | p50 | p95 | max | Statuses |
+|---|---|---|---|---|---|---|
+| Sales, scarce SKU | 200 | 13.9 | 1510 ms | 2569 ms | 3506 ms | 201x50, 409x150 |
+| Sales, opposite line order (no deadlock) | 200 | 10.3 | 2182 ms | 2718 ms | 3664 ms | 201x200 |
+| Sales, spread over the catalogue | 400 | 11.7 | 369 ms | 7587 ms | 22347 ms | 201x400 |
+| Assignments, scarce SKU | 200 | 16.4 | 1357 ms | 2213 ms | 2831 ms | 201x50, 409x150 |
+| Assignments, double receive | 50 | 16.7 | 1177 ms | 2165 ms | 2303 ms | 200x25, 409x25 |
+| Receipts, one SKU | 100 | 13.6 | 209 ms | 5280 ms | 6745 ms | 201x100 |
+| Mixed (all three) | 600 | 13.6 | 995 ms | 3865 ms | 11012 ms | 201x300, 409x300 |
+
+An earlier run without `ANALYZE` after seeding gave similar figures (mixed 14.0 req/s, p95 3832 ms). Latency is dominated by 24 Python threads sharing one process (GIL) and by the gap-free receipt-number lock; the long tail of "spread over the catalogue" (max 22 s) is queueing on those, not a failure. These are local figures, not Railway staging (OQ-O4-5).

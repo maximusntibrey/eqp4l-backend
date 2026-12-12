@@ -122,6 +122,38 @@ Planning view, not part of the published contract. **BUILT** = the operation exi
 
 ## Changelog
 
+### 1.16.0 (BSV1.6 follow-up, CR16; additive)
+
+- A job part gains `cost_known` (boolean, present with `unit_cost` and `line_cost` for Super Admin, Warehouse Admin and Branch Admin; absent for Front Staff). It is false when the item had no cost row at issue, so the 0.00 shown is a placeholder, not a real cost. Parts issued before this change read true. `services.0005` adds the column (default true).
+- Behaviour, no shape change: writing off a part on a collected job is 409 `job_closed` (like a return) and writes no timeline or audit row; editing a draft quote writes a `service_quote_edited` audit row naming the changed fields only. No path changed.
+
+### 1.15.0 (BSV1.7, CR16; additive)
+
+- The job detail (`GET /service-jobs/{id}/`, and the job returned by every job action) gains an optional `cost` block: `parts_cost` (what stayed on the job at the snapshot cost), `vendor_fee` (agreed fees, waived ones excluded), `total_cost` and `margin` (charge minus total cost; labour has no cost), plus `other_costs` (job cost lines) for Super Admin and Warehouse Admin only. A Branch Admin gets the block for own-branch jobs (the only ones they reach) without `other_costs`; Front Staff and every other role get no `cost` key. The job list never carries cost. Together with `unit_cost` and `line_cost` on a job part (1.14.0) these are the only cost fields in the services contract; the contract security test names them as an allow-list and `tests/test_bsv1_7_services_permissions.py` leak-tests every services endpoint for every role.
+- New `GET /service-jobs/{id}/events/`: the job's audit trail (its events, its quotes' events and the stock postings of its parts), metadata only, newest first. It needs `services.view` and `activity.view`, so Front Staff, Central Warehouse and Website Admin get 403; a job outside the caller's branch is 404.
+- No new table. No existing path or field changed.
+
+### 1.14.0 (BSV1.6, CR16; additive)
+
+- New `GET/POST /service-jobs/{id}/parts/`, `POST /service-jobs/{id}/parts/{part_id}/return/` and `.../write-off/`. A part is issued from the job's own branch through the stock service (one ledger row, one stock audit row and one `service_part_issued` row in the same transaction); short stock is 409 `insufficient_stock` and stock never goes negative. Open work only (diagnosing, quoted, approved, in progress, at a vendor): 409 `parts_not_allowed` otherwise.
+- A return puts the quantity back at the same branch, linked to the issue row, in as many steps as needed, never above what is still on the job (409 `return_exceeds_issue`); a collected job is read-only (409 `job_closed`). Admin roles (Super Admin, Warehouse Admin, Branch Admin) can write off the rest with a reason; nothing moves in stock and the part stops blocking a cancel.
+- Cost: `unit_cost` (average cost snapshot at issue, 2 dp shown) and `line_cost` (cost of what stayed on the job) appear for Super Admin, Warehouse Admin and Branch Admin only; for Front Staff the keys are absent.
+- The stock movement enums gain the reasons `service_job_issue`, `service_job_return` and the source type `service_job` (`stock_ledger.0005`, a widened CHECK, no data change); `services.0004` adds the returns table. All of it answers 404 while `SERVICES_ENABLED` is off. No existing path or field changed.
+
+### 1.13.0 (BSV1.4, CR16; additive)
+
+- New `GET/POST /service-jobs/{id}/quotes/`, `GET/PATCH /service-jobs/{id}/quotes/{revision}/` and `POST .../issue/`, `.../approve/`, `.../decline/`. A job has one or more revisions numbered SQ-<job>-<n>; a revision is a draft until issued, then frozen (409 `quote_frozen`). Only one draft at a time (409 `draft_exists`); a new revision needs a reason and copies the latest lines. Quotes are written while the job is diagnosing or quoted (409 `quote_not_allowed`).
+- Lines carry customer prices only (labour, part, vendor fee pass-through, other); a negative price only on a discount line with a reason. Totals are exact decimals; tax applies to taxable lines when switched on in Services settings, rounded half up. A zero total needs `no_charge` with a reason and every line at 0.00. Issuing supersedes earlier issued or approved revisions and fills the validity date from the quote validity days setting (Africa/Accra); an issued revision past its date shows `expired: true` and cannot be approved (409 `quote_expired`).
+- Approval is recorded by staff on the customer's behalf (name, method, note, who recorded it, when) on the current issued revision of a quoted job. `walk_in_verbal` needs a note and a total at or under the verbal approval threshold (0 = off): 409 `verbal_not_allowed`. The audit rows never carry the customer's name.
+- The job's quote guards now read these rows: an approval recorded before the job last went back to `quoted` no longer lets it be approved again, so a price change needs a new revision and a new approval. The job timeline gains kinds `quote` and `part`.
+- Table change `services.0003` (a CHECK on the timeline kind values only; no data). All of it answers 404 while `SERVICES_ENABLED` is off. No existing path or field changed.
+
+### 1.12.0 (BST1.3, CR17; additive)
+
+- New `GET/PATCH /store-settings/` (global: unpaid-order hold minutes, cash-on-pickup rules, contact phone, email and address) and `GET /store-settings/branches/`, `GET/PATCH /store-settings/branches/{location_id}/` (per branch: pickup on or off and opening hours, one entry per open day, 0 Monday to 6 Sunday, `HH:MM` Africa/Accra). All `shop.settings.manage` (Super Admin and Website Admin); every other role 403.
+- Every change is audited with old and new values (`store_setting_changed`, `branch_store_setting_changed`); a change that changes nothing writes no audit row. A read never writes. Pickup can be switched on only while the branch has hours (400), and hours cannot be emptied while pickup is on. Warehouses and inactive branches are 404.
+- New tables `shop.0003` (`StoreSettings`, `BranchStoreSettings`), additive, local only until the owner approves the release. Nothing public changed: the storefront does not read these settings yet (see OQ-BST1-3).
+
 ### 1.11.0 (BST5.1, CR17; additive)
 
 - New staff routes under `/cms/blocks/` (list, create, read, edit, publish or schedule, unpublish, image upload, alt text, remove image, rollback, preview link, revisions), all `shop.content.manage` (Super Admin and Website Admin). Six kinds of block: banner, slide, promo, announcement, collection, page. Alt text is required whenever there is a picture; uploads are checked by content (JPEG, PNG, WebP, 5 MB). Every content change makes a revision and an audit row; edits carry the block's `version` (409 `version_conflict`). No delete: unpublish.
