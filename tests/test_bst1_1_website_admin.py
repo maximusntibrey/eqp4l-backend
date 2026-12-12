@@ -74,6 +74,12 @@ NOT_INVENTORY = {
     ("POST", "/api/v1/api-keys/{id}/revoke/"),
     ("GET", "/api/v1/public/receipts/{token}/"),
     ("GET", "/api/v1/public/receipts/{token}/pdf/"),
+    # BST1.3: store settings are the Website Admin's own work (`shop.settings.manage`)
+    ("GET", "/api/v1/store-settings/"),
+    ("PATCH", "/api/v1/store-settings/"),
+    ("GET", "/api/v1/store-settings/branches/"),
+    ("GET", "/api/v1/store-settings/branches/{location_id}/"),
+    ("PATCH", "/api/v1/store-settings/branches/{location_id}/"),
 }
 
 

@@ -150,3 +150,63 @@ class CmsRevision(AppendOnlyModel):
 
     def __str__(self) -> str:
         return f"{self.block_id} v{self.version}"
+
+
+# ---- store settings (BST1.3) ----
+
+
+class StoreSettings(models.Model):
+    """The one global settings row (pk 1), made by the first change; a read never writes.
+
+    Defaults come from docs/STOREFRONT_PLAN.md section 2: unpaid online-payment orders hold stock for two
+    hours (decision 6); cash on pickup needs a verified account, allows two open orders and drops the option
+    after repeated no-shows (decision 10, the strike count is an open question, OQ-BST1-3)."""
+
+    unpaid_hold_minutes = models.PositiveIntegerField(default=120)
+    cash_requires_verified_account = models.BooleanField(default=True)
+    cash_max_open_orders = models.PositiveSmallIntegerField(default=2)
+    cash_no_show_strike_limit = models.PositiveSmallIntegerField(default=3)
+    contact_phone = models.CharField(max_length=30, blank=True, default="")
+    contact_email = models.EmailField(blank=True, default="")
+    contact_address = models.CharField(max_length=300, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(USER, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(unpaid_hold_minutes__gte=5, unpaid_hold_minutes__lte=1440),
+                name="store_settings_hold_range",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(cash_max_open_orders__gte=1, cash_max_open_orders__lte=10),
+                name="store_settings_cash_open_range",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(cash_no_show_strike_limit__gte=1, cash_no_show_strike_limit__lte=20),
+                name="store_settings_strike_range",
+            ),
+        ]
+
+
+class BranchStoreSettings(models.Model):
+    """Per branch: is pickup offered, and the opening hours that define the "next business day".
+
+    `opening_hours` is a list of {day (0 Monday to 6 Sunday), opens "HH:MM", closes "HH:MM"}, one entry per
+    open day, kept in day order. A branch with no row has pickup off and no hours."""
+
+    location = models.OneToOneField(
+        "branches.Location", on_delete=models.PROTECT, related_name="store_settings"
+    )
+    pickup_enabled = models.BooleanField(default=False)
+    opening_hours = models.JSONField(default=list, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(USER, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(pickup_enabled=False) | ~models.Q(opening_hours=[]),
+                name="branch_store_pickup_needs_hours",
+            ),
+        ]
