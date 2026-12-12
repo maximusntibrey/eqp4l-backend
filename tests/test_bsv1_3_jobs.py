@@ -1,8 +1,10 @@
 """BSV1.3 (CR16): jobs, the optimistic version, the timeline and the state machine.
 
 The allowed moves and the role sets below are written from docs/SERVICES_MODULE_PLAN.md sections 4 and 6, not
-read from the code under test. Quotes and payments are made through the ORM because their endpoints arrive
-with BSV1.4 and BSV1.5; the guards read the same tables those endpoints will write.
+read from the code under test. Quotes are written through their endpoints (BSV1.4) in the two guard tests that
+read them first; the remaining quote rows (expired, superseded, mid-state) and the payments (BSV1.5), parts
+(BSV1.6) and vendor handoffs (BSV2.1) are made through the ORM because their endpoints arrive later or cannot
+produce those states; the guards read the same tables the endpoints write.
 """
 
 import itertools
@@ -397,7 +399,8 @@ def test_detail_shows_the_timeline_money_and_the_moves_this_role_may_try(
     assert sorted(body["allowed_transitions"]) == ["approved", "cancelled", "declined"]
     fs = as_role(users, locations, "fs").get(f"{JOBS}{job.pk}/").json()
     assert sorted(fs["allowed_transitions"]) == ["approved", "declined"]  # Front Staff: no cancel
-    assert "cost" not in json.dumps(body) and "margin" not in json.dumps(body)
+    assert "cost" in body  # BSV1.7: Super Admin sees the cost block; Front Staff never do
+    assert "cost" not in json.dumps(fs) and "margin" not in json.dumps(fs)
 
 
 # ---- edit -------------------------------------------------------------------------------------------------
@@ -631,22 +634,18 @@ def test_received_to_diagnosing_needs_a_provider(users: dict[str, Any], location
 def test_diagnosing_to_quoted_needs_an_issued_quote_with_lines(
     users: dict[str, Any], locations: dict[str, Any]
 ) -> None:
+    """Written through the quote endpoints (BSV1.4), the rows the guard reads."""
     ba = client_as(users["ba"])
     job = at(make_job(locations, users), "diagnosing")
-    assert move(ba, job, "quoted").status_code == 409
-    quote = make_quote(job, QuoteState.DRAFT)
+    quotes = f"{JOBS}{job.pk}/quotes/"
+    assert move(ba, job, "quoted").status_code == 409  # no quote at all
+    assert call(ba, "post", quotes, {}).status_code == 201  # an empty draft
     assert move(ba, job, "quoted").status_code == 409  # a draft is not issued
-    ServiceQuote.objects.filter(pk=quote.pk).update(state=QuoteState.ISSUED)
-    ServiceQuoteLine.objects.filter(quote=quote).delete()
-    assert move(ba, job, "quoted").status_code == 409  # no lines
-    ServiceQuoteLine.objects.create(
-        quote=quote,
-        line_type="labour",
-        description="x",
-        quantity=1,
-        unit_price=Decimal("1"),
-        line_total=Decimal("1"),
-    )
+    assert call(ba, "post", f"{quotes}1/issue/", {}).status_code == 400  # and cannot be issued without lines
+    assert move(ba, job, "quoted").status_code == 409
+    line = {"line_type": "labour", "description": "x", "quantity": 1, "unit_price": "1.00"}
+    assert call(ba, "patch", f"{quotes}1/", {"lines": [line]}).status_code == 200
+    assert call(ba, "post", f"{quotes}1/issue/", {}).status_code == 200
     assert move(ba, job, "quoted").json()["status"] == "quoted"
 
 
@@ -654,10 +653,15 @@ def test_quoted_to_approved_needs_a_recorded_approval(
     users: dict[str, Any], locations: dict[str, Any]
 ) -> None:
     ba = client_as(users["ba"])
-    job = at(make_job(locations, users), "quoted")
-    quote = make_quote(job, QuoteState.ISSUED)
-    assert move(ba, job, "approved").status_code == 409
-    ServiceQuote.objects.filter(pk=quote.pk).update(state=QuoteState.APPROVED, approved_at=timezone.now())
+    job = at(make_job(locations, users), "diagnosing")
+    quotes = f"{JOBS}{job.pk}/quotes/"
+    line = {"line_type": "labour", "description": "x", "quantity": 1, "unit_price": "10.00"}
+    call(ba, "post", quotes, {"lines": [line]})
+    call(ba, "post", f"{quotes}1/issue/", {})
+    assert move(ba, job, "quoted").status_code == 200
+    assert move(ba, job, "approved").status_code == 409  # issued, not approved
+    ok = call(ba, "post", f"{quotes}1/approve/", {"approved_by_name": "Ama", "method": "phone"})
+    assert ok.status_code == 200
     assert move(ba, job, "approved").json()["status"] == "approved"
 
 

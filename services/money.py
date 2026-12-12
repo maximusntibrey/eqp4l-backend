@@ -10,7 +10,14 @@ from decimal import ROUND_HALF_UP, Decimal
 from django.db.models import Case, DecimalField, F, Sum, Value, When
 from django.db.models.functions import Coalesce
 
-from services.models import PaymentKind, QuoteState, ServiceJob, ServicePayment, ServiceQuote
+from services.models import (
+    FeeStatus,
+    PaymentKind,
+    QuoteState,
+    ServiceJob,
+    ServicePayment,
+    ServiceQuote,
+)
 
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
@@ -59,3 +66,43 @@ def deposit_required(job: ServiceJob) -> Decimal:
 
 def unreturned_parts(job: ServiceJob) -> int:
     return sum(1 for p in job.parts.all() if p.returned_quantity < p.quantity and not p.written_off_reason)
+
+
+def parts_cost(job: ServiceJob) -> Decimal:
+    """What the parts cost the shop: what stayed on the job (not returned) at each part's snapshot cost."""
+    return cents(
+        sum((Decimal(p.quantity - p.returned_quantity) * p.unit_cost for p in job.parts.all()), Decimal(0))
+    )
+
+
+def vendor_fee(job: ServiceJob) -> Decimal:
+    """Agreed vendor fees on the job's handoffs; a waived fee costs nothing."""
+    return cents(
+        sum(
+            (
+                h.agreed_fee
+                for h in job.handoffs.all()
+                if h.agreed_fee is not None and h.fee_status != FeeStatus.WAIVED
+            ),
+            Decimal(0),
+        )
+    )
+
+
+def other_costs(job: ServiceJob) -> Decimal:
+    """Courier, outside-bought parts and other costs that are neither stock nor a vendor fee (plan 3.8)."""
+    return cents(sum((c.amount for c in job.costs.all()), Decimal(0)))
+
+
+def cost_summary(job: ServiceJob) -> dict[str, Decimal]:
+    """Cost and margin of a job (plan decision 5, 3.8): margin = charge - parts - vendor fees - other costs.
+    Labour is charged in full and has no cost. Only the role-gated serializer ever shows this."""
+    parts, vendor, other = parts_cost(job), vendor_fee(job), other_costs(job)
+    total = parts + vendor + other
+    return {
+        "parts_cost": parts,
+        "vendor_fee": vendor,
+        "other_costs": other,
+        "total_cost": total,
+        "margin": cents(charge(job) - total),
+    }

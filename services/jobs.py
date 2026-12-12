@@ -60,6 +60,20 @@ def job_queryset(user: User, session: Any) -> Any:
     return qs.filter(location_id=loc) if loc is not None else qs.none()
 
 
+def lock_job(actor: User, session: Any, job_id: int) -> ServiceJob:
+    """The job under a row lock, or 404 when it is not in the caller's scope. Quote, part and payment actions
+    take this lock first, so they run one at a time per job."""
+    job = (
+        ServiceJob.objects.select_for_update(of=("self",))
+        .select_related("location")
+        .filter(pk=job_id)
+        .first()
+    )
+    if job is None or not can_see_location(actor, session, job.location_id):
+        raise ApiError(404, "not_found", "No such job.")
+    return job
+
+
 def search(qs: Any, text: str) -> Any:
     """Match the device, the customer's name, a phone fragment (any format) and an SJ number."""
     text = text.strip()[:100]

@@ -104,6 +104,15 @@ def g_quote_approved(ctx: Ctx) -> None:
         and approved_at.astimezone(timezone.get_current_timezone()).date() > quote.valid_until
     ):
         raise blocked("The quote had expired when it was approved. Issue a new revision.")
+    went_back = (
+        ctx.job.timeline.filter(kind=TimelineKind.STATUS, to_status=S.QUOTED)
+        .order_by("-created_at", "-id")
+        .first()
+    )
+    if approved_at is not None and went_back is not None and approved_at < went_back.created_at:
+        raise blocked(
+            "The job went back to quoted after this approval. Issue a new revision and record its approval."
+        )
 
 
 def p_decline(ctx: Ctx) -> None:
