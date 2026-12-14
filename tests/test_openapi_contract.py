@@ -50,7 +50,7 @@ def operations(spec: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
 def test_contract_is_valid_openapi(spec: dict[str, Any]) -> None:
     validate_schema(spec)
     assert spec["openapi"].startswith("3.")
-    assert spec["info"]["version"] == "1.16.0"
+    assert spec["info"]["version"] == "1.19.1"
 
 
 def test_every_path_is_versioned_or_health(spec: dict[str, Any]) -> None:
@@ -68,6 +68,12 @@ def test_every_operation_declares_permission_and_unique_id(spec: dict[str, Any])
 def test_idempotency_key_on_every_state_changing_op(spec: dict[str, Any]) -> None:
     count = 0
     for path, method, op in operations(spec):
+        if path.startswith("/api/v1/shop/"):
+            # Store customer operations (BST2.1, BST2.2) sign in with a customer token, not a staff user, so
+            # the staff idempotency store does not apply. They are idempotent by design (PUT, PATCH and
+            # DELETE set a state) or limited (at most 10 addresses, throttled sign-in and guest carts).
+            assert not any(p.get("$ref", "").endswith("/IdempotencyKey") for p in op.get("parameters", []))
+            continue
         refs = [p.get("$ref", "") for p in op.get("parameters", [])]
         has_key = any(r.endswith("/IdempotencyKey") for r in refs)
         needs_key = method != "get" and (path, method) not in NO_KEY
@@ -75,7 +81,7 @@ def test_idempotency_key_on_every_state_changing_op(spec: dict[str, Any]) -> Non
         if needs_key:
             count += 1
             assert {"400", "409"} <= set(op["responses"]), (path, method)  # bad key, key conflict
-    assert count == 85  # guards against an op silently dropping out of the check
+    assert count == 87  # guards against an op silently dropping out of the check
 
 
 def test_status_enums_match_mapping(spec: dict[str, Any]) -> None:

@@ -285,8 +285,12 @@ READ_NAMES = {
     "service-quote",
     "service-parts",
     "service-job-events",
+    "service-payments",  # BSV1.5: the ledger (GET) and recording a payment (POST)
+    "service-payment-receipt",  # BSV1.5: PDF, checked for cost words in tests/test_bsv1_5_payments.py
+    "service-job-intake-receipt",  # BSV1.5: PDF, same
 }
 WRITE_NAMES = {
+    "service-payment-reverse",
     "service-job-transition",
     "service-quote-issue",
     "service-quote-approve",
@@ -319,6 +323,7 @@ def reads(world: dict[str, Any]) -> list[str]:
         f"{JOBS}{job.pk}/quotes/1/",
         f"{JOBS}{job.pk}/parts/",
         f"{JOBS}{job.pk}/events/",
+        f"{JOBS}{job.pk}/payments/",
     ]
 
 
@@ -358,6 +363,17 @@ def test_no_cost_leaks_through_any_services_write(
     results.append(call(client, "post", f"{JOBS}{job.pk}/parts/{part_id}/return/", {"quantity": 1}))
     if role == "ba":
         results.append(call(client, "post", f"{JOBS}{job.pk}/parts/{part_id}/write-off/", {"reason": "x"}))
+    paid = call(
+        client,
+        "post",
+        f"{JOBS}{job.pk}/payments/",
+        {"kind": "deposit", "payment_method": "cash", "amount": "5.00"},
+    )
+    results.append(paid)
+    if paid.status_code == 201:
+        results.append(
+            call(client, "post", f"{JOBS}{job.pk}/payments/{paid.json()['id']}/reverse/", {"reason": "x"})
+        )
     job.refresh_from_db()
     results.append(
         call(client, "post", f"{JOBS}{job.pk}/transition/", {"target": "ready", "version": job.version})

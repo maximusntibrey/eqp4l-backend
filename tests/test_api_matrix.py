@@ -361,6 +361,45 @@ def _part_job(w: dict[str, Any]) -> tuple[int, int, int]:
     return job_id, int(part.pk), int(item.pk)
 
 
+def _paid_job(w: dict[str, Any]) -> tuple[int, int]:
+    """(job id, a fresh payment on it): the job has an approved quote of 100000.00 and no work started."""
+    from decimal import Decimal
+
+    from sales.models import PaymentMethod
+    from services.models import (
+        PaymentKind,
+        QuoteState,
+        Series,
+        ServiceJob,
+        ServicePayment,
+        ServiceQuote,
+    )
+    from services.numbering import next_number
+
+    job_id = _service_job(w)
+    job = ServiceJob.objects.get(pk=job_id)
+    ServiceQuote.objects.get_or_create(
+        job=job,
+        revision=1,
+        defaults={
+            "state": QuoteState.APPROVED,
+            "total": Decimal("100000.00"),
+            "subtotal": Decimal("100000.00"),
+            "created_by": w["users"][BA],
+        },
+    )
+    _, number = next_number(Series.RECEIPT)
+    payment = ServicePayment.objects.create(
+        job=job,
+        kind=PaymentKind.DEPOSIT,
+        method=PaymentMethod.objects.get(code="cash"),
+        amount=Decimal("5.00"),
+        received_by=w["users"][BA],
+        receipt_number=number,
+    )
+    return job_id, int(payment.pk)
+
+
 def _job_body(w: dict[str, Any], role: str) -> dict[str, Any]:
     from services.models import ServiceCustomerBranch, ServiceType
 
@@ -1269,6 +1308,35 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         {SA, WA, BA},
         lambda w, r: (f"/api/v1/service-jobs/{_service_job(w)}/events/", None, "json"),
     ),
+    # contract 1.17.0 (BSV1.5)
+    ("GET", "/api/v1/service-jobs/{id}/payments/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (f"/api/v1/service-jobs/{_paid_job(w)[0]}/payments/", None, "json"),
+    ),
+    ("POST", "/api/v1/service-jobs/{id}/payments/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (
+            f"/api/v1/service-jobs/{_paid_job(w)[0]}/payments/",
+            {"kind": "deposit", "payment_method": "cash", "amount": "1.00"},
+            "json",
+        ),
+    ),
+    ("POST", "/api/v1/service-jobs/{id}/payments/{payment_id}/reverse/"): (
+        {SA, WA, BA},
+        lambda w, r: (
+            "/api/v1/service-jobs/{}/payments/{}/reverse/".format(*_paid_job(w)),
+            {"reason": "Matrix"},
+            "json",
+        ),
+    ),
+    ("GET", "/api/v1/service-jobs/{id}/payments/{payment_id}/receipt/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: ("/api/v1/service-jobs/{}/payments/{}/receipt/".format(*_paid_job(w)), None, "json"),
+    ),
+    ("GET", "/api/v1/service-jobs/{id}/intake-receipt/"): (
+        {SA, WA, BA, FS},
+        lambda w, r: (f"/api/v1/service-jobs/{_service_job(w)}/intake-receipt/", None, "json"),
+    ),
 }
 # login is exercised by its own test (it needs the user's login id, and cannot be run while logged in)
 LOGIN = ("POST", "/api/v1/auth/login/")
@@ -1374,7 +1442,15 @@ def send(client: APIClient, method: str, built: Built, key: str | bool | None = 
 
 
 def test_the_table_covers_every_operation_in_the_contract() -> None:
-    spec_ops = {(m.upper(), p) for p, item in SPEC["paths"].items() for m in item if m in WRITE | {"get"}}
+    # The customer endpoints (`/shop/...`, BST2.1 and BST2.2) use a customer token, not a staff session:
+    # they have their own matrix in tests/test_bst2_shop_matrix.py, which checks they are all covered.
+    spec_ops = {
+        (m.upper(), p)
+        for p, item in SPEC["paths"].items()
+        if not p.startswith("/api/v1/shop/")
+        for m in item
+        if m in WRITE | {"get"}
+    }
     assert spec_ops == set(OPS)
 
 

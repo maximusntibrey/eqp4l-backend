@@ -267,6 +267,13 @@ def test_the_services_migration_only_creates_things() -> None:
             continue
         for op in migration.operations:
             seen += 1
+            if (
+                name == "0006_bsv1_5_payment_snapshot"
+                and getattr(op, "model_name", "") == "servicetimelineentry"
+            ):
+                # BSV1.5 widened the same CHECK once more (added `payment`): same rule as 0003
+                assert type(op).__name__ in widen, op
+                continue
             if name == "0003_bsv1_4_timeline_kinds":
                 assert (
                     type(op).__name__ in widen and getattr(op, "model_name", "") == "servicetimelineentry"

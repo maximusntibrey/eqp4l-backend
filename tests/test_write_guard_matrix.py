@@ -84,7 +84,13 @@ def call(client: APIClient, method: str, built: tuple[str, Any, str], *, token: 
 
 
 def test_the_matrix_covers_every_write_in_the_contract() -> None:
-    in_contract = {(m.upper(), p) for p, item in SPEC["paths"].items() for m in item if m in WRITE}
+    in_contract = {
+        (m.upper(), p)
+        for p, item in SPEC["paths"].items()
+        if not p.startswith("/api/v1/shop/")  # customer operations: tests/test_bst2_shop_matrix.py
+        for m in item
+        if m in WRITE
+    }
     assert in_contract == {op for op, _ in SESSION_WRITES} | {LOGIN}
     assert in_contract >= NO_KEY  # the exceptions are real operations
 

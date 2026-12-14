@@ -1,10 +1,14 @@
 openapi: 3.0.3
 info:
   title: Payless4Laptops Inventory API
-  version: 1.16.0
+  version: 1.19.1
   description: |
     Contract-first API for Sprint 1 (B1.3). Published before the code; from B2 onward the
     drf-spectacular generated schema must match this file. Changes need owner approval.
+    v1.19.1 (FIX-1, wording only: a throttled phone now gets the same 202 as any other phone and nothing is sent; only the per-address limit answers 429)
+    v1.19.0 (BST2.2, CR17, additive: the server-side cart, re-validated for price and stock, guest carts and the merge at sign-in; see the changelog)
+    v1.18.0 (BST2.1, CR17, additive: store customer accounts, phone plus SMS code, profile, addresses, export and deletion; see the changelog)
+    v1.17.0 (BSV1.5, CR16, additive: the customer payments ledger of a service job (deposit, part and final payment, refund, reversal) with idempotency, role-gated refunds, server PDF receipts and the intake receipt; see the changelog)
     v1.16.0 (BSV1.6 follow-up, CR16, additive: `cost_known` on a job part, false when the item had no cost row so unit_cost 0.00 is a placeholder, not a real cost; see the changelog)
     v1.15.0 (BSV1.7, CR16, additive: role-gated cost and margin on the job (Super Admin, Warehouse Admin, own-branch Branch Admin), the audit trail of a job; see the changelog)
     v1.14.0 (BSV1.6, CR16, additive: parts issued from stock to a service job and returned, written off; new stock movement reasons service_job_issue and service_job_return; see the changelog)
@@ -4570,6 +4574,491 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/service-jobs/{id}/payments/:
+    get:
+      tags: [services]
+      operationId: serviceJobPaymentsList
+      summary: The customer payment ledger of a job
+      description: 'BSV1.5 (CR16). Every entry, oldest first: payments, refunds and reversals, each with its receipt number (SR-0001), `signed_amount` (negative when money went out) and whether it was reversed. `summary` carries the job figures: charge (the approved quote), paid_total, balance and the deposit the service type asks for.'
+      x-permission: 'SA, WA, BA own branch, FS own working branch (matrix V1, services.view)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/PageSize'}
+      responses:
+        '200':
+          description: Page of ledger entries plus the job figures.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, page, page_size, next, previous, results, summary]
+                properties:
+                  count: {type: integer}
+                  page: {type: integer}
+                  page_size: {type: integer}
+                  next: {type: string, nullable: true}
+                  previous: {type: string, nullable: true}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/ServicePayment'}
+                  summary: {$ref: '#/components/schemas/ServicePaymentSummary'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    post:
+      tags: [services]
+      operationId: serviceJobPaymentRecord
+      summary: Record a deposit, a payment or a refund
+      description: 'BSV1.5 (CR16). Appends one ledger entry under the job lock; the response carries the entry and the new job figures. Needs an `Idempotency-Key`: a retry returns the first entry and never charges twice (the same key with another body is 409 `idempotency_conflict`). Rules: `deposit` needs an issued, approved or declined quote and may not take the total paid above its total; `part_payment` and `final_payment` need an approved quote (409 `quote_not_approved`) and may not pass the charge; a `final_payment` must equal the balance (409 `final_payment_not_balance`); anything above the cap is 409 `overpayment`, no quote is 409 `no_quote`; a collected, cancelled or abandoned job takes no new money (409 `job_closed`). A `refund` needs a reason, never exceeds the money paid (409 `refund_exceeds_paid`), is refused for Front Staff (403) and, for a Branch Admin, once work has started (403 `refund_needs_admin`: status in progress or later, a part issued or a vendor handoff). Each entry has a frozen snapshot the receipt PDF is drawn from.'
+      x-permission: 'SA, WA, BA own branch, FS own working branch for payments (matrix V2, services.manage); refunds SA, WA, BA (BA only before work starts)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServicePaymentInput'}
+      responses:
+        '201':
+          description: The new ledger entry with the job figures.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServicePaymentWithSummary'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/service-jobs/{id}/payments/{payment_id}/reverse/:
+    post:
+      tags: [services]
+      operationId: serviceJobPaymentReverse
+      summary: Reverse a ledger entry
+      description: 'BSV1.5 (CR16). A mistake is corrected by a new reversing entry (same kind and method, `reversed_of` the original, a reason), never by editing. An entry can be reversed once (409 `already_reversed`) and a reversal cannot be reversed (409 `already_a_reversal`). A reversal may not leave less than nothing paid (409 `reversal_exceeds_paid`) or take the total above the cap (409 `overpayment`). Same role rule as a refund: not Front Staff; a Branch Admin only before work starts. Needs an `Idempotency-Key`.'
+      x-permission: 'SA, WA, BA own branch (BA only before work starts; matrix V2, services.manage); FS 403'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: payment_id, in: path, required: true, schema: {type: integer}}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServicePaymentReverse'}
+      responses:
+        '201':
+          description: The reversing entry with the job figures.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServicePaymentWithSummary'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/service-jobs/{id}/payments/{payment_id}/receipt/:
+    get:
+      tags: [services]
+      operationId: serviceJobPaymentReceipt
+      summary: The receipt of one ledger entry as a PDF
+      description: 'BSV1.5 (CR16). Drawn only from the entry''s frozen snapshot (number, branch, customer, device, type, method, amount, figures after the entry, time in Africa/Accra), so later changes never alter it and it can be printed again. A refund prints as a refund voucher, a reversal names the receipt it reverses. Never shows cost or margin. Every download writes a `service_receipt_downloaded` audit event (who, which document; no customer details). `application/pdf`, attachment, `Cache-Control: no-store`.'
+      x-permission: 'SA, WA, BA own branch, FS own working branch (matrix V1, services.view)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {name: payment_id, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200':
+          description: The receipt PDF.
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/service-jobs/{id}/intake-receipt/:
+    get:
+      tags: [services]
+      operationId: serviceJobIntakeReceipt
+      summary: The intake receipt of a job as a PDF
+      description: 'BSV1.5 (CR16). What the customer is given on leaving a device: job number, customer, device, accessories, condition, fault, a flag whether a password or PIN is held by the customer (never the password itself, which is never stored), expected ready date and the terms (the draft abandoned-device wording with the days from Services settings; plan 5.6). No cost, vendor or margin. Audited like the payment receipt.'
+      x-permission: 'SA, WA, BA own branch, FS own working branch (matrix V1, services.view)'
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+      responses:
+        '200':
+          description: The intake receipt PDF.
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/shop/auth/request-code/:
+    post:
+      tags: [shop]
+      operationId: shopAuthRequestCode
+      summary: Ask for a sign-in code by SMS
+      description: 'BST2.1 (CR17). Sign-in is a phone number plus a 6 digit SMS code; there is no password. The answer is the same 202 for a new, a known and a verified number, so it never says whether an account exists. A number never seen before gets an unverified account (purged after 30 days if it is never verified). A code lives 10 minutes, allows 5 wrong guesses and works once. Limits: one send per phone per minute and 5 per phone per hour; past either limit the answer is still the same 202 and nothing is sent (so it never shows recent activity on a number); the per-address limit answers 429. The SMS goes through an adapter (`SHOP_SMS_BACKEND`: `fake` by default; the Hubtel adapter needs the owner''s keys); a send failure is 503 `sms_unavailable` and leaves nothing behind. No `Idempotency-Key` is needed.'
+      x-permission: 'public (no login, no API key needed); customer authentication is separate from staff authentication'
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ShopCodeRequest'}
+      responses:
+        '202':
+          description: A code is on its way (always, for any valid number).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ShopCodeRequested'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503':
+          description: The SMS could not be sent.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+  /api/v1/shop/auth/verify-code/:
+    post:
+      tags: [shop]
+      operationId: shopAuthVerifyCode
+      summary: Check the code and sign in
+      description: 'BST2.1 (CR17). Every failure (unknown number, wrong, expired or used code, locked account) is the same 400 `invalid_code`, so nothing reveals whether an account exists. Five wrong codes in a row lock the account for 15 minutes; during a lockout even the right code is refused with the same answer. A new account must send `name` (400 on `name`, and the code is kept). A good code verifies the phone, links the in-store customer with the same number (`in_store_customer`) and returns a session `token` (shown once; send it as `Authorization: Customer <token>`; 30 days). BST2.2: an optional `guest_cart_token` merges that guest cart into the customer''s cart and the answer carries the merged `cart`; an unknown token is ignored.'
+      x-permission: 'public (no login); per-address limit'
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ShopVerify'}
+      responses:
+        '200':
+          description: Signed in.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ShopSignedIn'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503':
+          description: Not used by this step; listed so every sign-in answer is documented.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+  /api/v1/shop/auth/logout/:
+    post:
+      tags: [shop]
+      operationId: shopAuthLogout
+      summary: Sign out (revoke this session)
+      description: 'BST2.1 (CR17). The session token stops working at once.'
+      x-permission: 'signed-in store customer'
+      security:
+        - shopCustomerAuth: []
+      responses:
+        '204': {description: Signed out.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/v1/shop/me/:
+    get:
+      tags: [shop]
+      operationId: shopMeRetrieve
+      summary: The signed-in customer's profile
+      description: 'BST2.1 (CR17). Only this customer''s own record.'
+      x-permission: 'signed-in store customer'
+      security:
+        - shopCustomerAuth: []
+      responses:
+        '200':
+          description: The profile.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ShopCustomer'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+    patch:
+      tags: [shop]
+      operationId: shopMeUpdate
+      summary: Change name or email
+      description: 'BST2.1 (CR17). The phone number cannot be changed here (it is the identity); other fields are ignored. Audited without the values.'
+      x-permission: 'signed-in store customer'
+      security:
+        - shopCustomerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ShopProfileUpdate'}
+      responses:
+        '200':
+          description: The updated profile.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ShopCustomer'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/v1/shop/me/delete/:
+    post:
+      tags: [shop]
+      operationId: shopMeDelete
+      summary: Delete my account
+      description: 'BST2.1 (CR17). Send `{"confirm": "DELETE"}`. The name, email, saved addresses, cart and sessions are removed and the phone is replaced by a placeholder; the row stays so orders keep their link. The same number can sign up again as a new account. The in-store customer record is untouched and follows its own retention.'
+      x-permission: 'signed-in store customer'
+      security:
+        - shopCustomerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ShopDelete'}
+      responses:
+        '204': {description: Deleted.}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/v1/shop/me/export/:
+    get:
+      tags: [shop]
+      operationId: shopMeExport
+      summary: Export everything held about me
+      description: 'BST2.1 (CR17). Profile, saved addresses, the linked in-store customer reference and the cart, as JSON. Audited.'
+      x-permission: 'signed-in store customer'
+      security:
+        - shopCustomerAuth: []
+      responses:
+        '200':
+          description: The data.
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: true}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/v1/shop/me/addresses/:
+    get:
+      tags: [shop]
+      operationId: shopAddressesList
+      summary: My saved addresses
+      description: 'BST2.1 (CR17). The default address first.'
+      x-permission: 'signed-in store customer'
+      security:
+        - shopCustomerAuth: []
+      responses:
+        '200':
+          description: The addresses.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/ShopAddress'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+    post:
+      tags: [shop]
+      operationId: shopAddressCreate
+      summary: Save an address
+      description: 'BST2.1 (CR17). Up to 10 (409 `address_limit`). The first one is the default; `is_default` moves the default.'
+      x-permission: 'signed-in store customer'
+      security:
+        - shopCustomerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ShopAddress'}
+      responses:
+        '201':
+          description: The saved address.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ShopAddress'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/shop/me/addresses/{id}/:
+    patch:
+      tags: [shop]
+      operationId: shopAddressUpdate
+      summary: Change a saved address
+      description: 'BST2.1 (CR17). The default cannot be switched off directly (409 `default_address`): make another one the default instead. Another customer''s address is 404.'
+      x-permission: 'signed-in store customer'
+      security:
+        - shopCustomerAuth: []
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ShopAddress'}
+      responses:
+        '200':
+          description: The address.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ShopAddress'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+    delete:
+      tags: [shop]
+      operationId: shopAddressDelete
+      summary: Delete a saved address
+      description: 'BST2.1 (CR17). Deleting the default makes the oldest remaining one the default.'
+      x-permission: 'signed-in store customer'
+      security:
+        - shopCustomerAuth: []
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+      responses:
+        '204': {description: Deleted.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/shop/guest-carts/:
+    post:
+      tags: [shop]
+      operationId: shopGuestCartCreate
+      summary: Start a guest cart
+      description: 'BST2.2 (CR17). For a visitor who has not signed in: returns a secret `token` (only its hash is stored), sent afterwards as the `X-Guest-Cart` header. A guest cart is merged into the customer''s cart at sign-in and deleted after 30 days without a change. Per-address limit (429).'
+      x-permission: 'public (no login)'
+      security: []
+      responses:
+        '201':
+          description: A new empty guest cart and its token.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ShopGuestCartCreated'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /api/v1/shop/cart/:
+    get:
+      tags: [shop]
+      operationId: shopCartRetrieve
+      summary: The cart, re-validated now
+      description: 'BST2.2 (CR17). Every read checks the live catalogue: only a published item can be bought; the unit price is the MAXIMUM of the effective range at the pickup branch (before a branch is chosen, the base maximum); availability is the three-state value at the pickup branch, never a quantity. A line carries `issues` (`unavailable`, `out_of_stock`, `quantity_unavailable`); a line with an issue is left out of `subtotal`. `issues` on the cart: `cart_empty`, `pickup_branch_required`. `can_checkout` is true only when every line can be bought at the chosen branch. Nothing is reserved by the cart; the order step (BST3.1) re-validates and reserves. A signed-in customer sees their own cart; a guest sends `X-Guest-Cart`. No credentials is 401; an unknown guest token is 404.'
+      x-permission: 'signed-in store customer, or a guest cart token'
+      security:
+        - shopCustomerAuth: []
+        - {}
+      parameters:
+        - {$ref: '#/components/parameters/GuestCart'}
+      responses:
+        '200':
+          description: The cart.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ShopCart'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    patch:
+      tags: [shop]
+      operationId: shopCartSetPickup
+      summary: Choose the pickup branch
+      description: 'BST2.2 (CR17). `pickup_branch_id` must be an active branch (400 on `pickup_branch_id`); `null` clears it.'
+      x-permission: 'signed-in store customer, or a guest cart token'
+      security:
+        - shopCustomerAuth: []
+        - {}
+      parameters:
+        - {$ref: '#/components/parameters/GuestCart'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ShopPickup'}
+      responses:
+        '200':
+          description: The cart.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ShopCart'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    delete:
+      tags: [shop]
+      operationId: shopCartClear
+      summary: Empty the cart
+      description: 'BST2.2 (CR17). Removes every line and the pickup branch.'
+      x-permission: 'signed-in store customer, or a guest cart token'
+      security:
+        - shopCustomerAuth: []
+        - {}
+      parameters:
+        - {$ref: '#/components/parameters/GuestCart'}
+      responses:
+        '200':
+          description: The empty cart.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ShopCart'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/shop/cart/merge/:
+    post:
+      tags: [shop]
+      operationId: shopCartMerge
+      summary: Merge a guest cart into mine
+      description: 'BST2.2 (CR17). Quantities add up to 10 per item, a cart holds at most 20 different items, the customer''s pickup branch wins, and the guest cart is deleted. An unknown, used or empty token changes nothing and gives no hint, so merging twice never doubles anything. (Sign-in does this too when `guest_cart_token` is sent.)'
+      x-permission: 'signed-in store customer'
+      security:
+        - shopCustomerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ShopMerge'}
+      responses:
+        '200':
+          description: My cart after the merge.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ShopCart'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/v1/shop/cart/lines/{item_id}/:
+    put:
+      tags: [shop]
+      operationId: shopCartSetLine
+      summary: Add an item or change its quantity
+      description: 'BST2.2 (CR17). Quantity 1 to 10 (400 on `quantity`). Only a published item (an unpublished or unknown one is 404). At most 20 different items (409 `cart_full`).'
+      x-permission: 'signed-in store customer, or a guest cart token'
+      security:
+        - shopCustomerAuth: []
+        - {}
+      parameters:
+        - {name: item_id, in: path, required: true, schema: {type: integer}}
+        - {$ref: '#/components/parameters/GuestCart'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ShopQuantity'}
+      responses:
+        '200':
+          description: The cart.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ShopCart'}
+        '400': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+    delete:
+      tags: [shop]
+      operationId: shopCartRemoveLine
+      summary: Remove an item from the cart
+      description: 'BST2.2 (CR17). Removing a line that is not there is fine.'
+      x-permission: 'signed-in store customer, or a guest cart token'
+      security:
+        - shopCustomerAuth: []
+        - {}
+      parameters:
+        - {name: item_id, in: path, required: true, schema: {type: integer}}
+        - {$ref: '#/components/parameters/GuestCart'}
+      responses:
+        '200':
+          description: The cart.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ShopCart'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
 components:
   securitySchemes:
     sessionAuth:
@@ -4577,12 +5066,23 @@ components:
       in: cookie
       name: sessionid
       description: Django session cookie set by login.
+    shopCustomerAuth:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: '`Customer <token>`: the store customer token from `POST /shop/auth/verify-code/` (BST2.1). Separate from the staff session.'
     csrfToken:
       type: apiKey
       in: header
       name: X-CSRFToken
       description: Required on POST, PUT, PATCH, DELETE. Token from `GET /api/v1/auth/csrf/`.
   parameters:
+    GuestCart:
+      name: X-Guest-Cart
+      in: header
+      required: false
+      description: 'BST2.2: the guest cart token (when not signed in).'
+      schema: {type: string}
     Id:
       name: id
       in: path
@@ -5562,6 +6062,166 @@ components:
               qty_received: {type: integer, minimum: 0}
               qty_accepted: {type: integer, minimum: 0}
               line_note: {type: string, maxLength: 500}
+    ShopCodeRequest:
+      type: object
+      required: [phone]
+      properties:
+        phone: {type: string, maxLength: 30, example: '024 123 4567', description: 'Ghana number in any usual writing, or an international number with +. Stored as +233241234567.'}
+        name: {type: string, maxLength: 120, description: 'Optional here; a new account must give it at the verify step at the latest.'}
+    ShopCodeRequested:
+      type: object
+      required: [status, message]
+      properties:
+        status: {type: string, example: code_sent}
+        message: {type: string}
+    ShopVerify:
+      type: object
+      required: [phone, code]
+      properties:
+        phone: {type: string, maxLength: 30}
+        code: {type: string, pattern: '^[0-9]{6}$'}
+        name: {type: string, maxLength: 120, description: 'Required for a new account.'}
+        guest_cart_token: {type: string, maxLength: 64, description: 'BST2.2: a guest cart to merge into the customer''s cart.'}
+    ShopCustomer:
+      type: object
+      required: [reference, phone, name, email, phone_verified, in_store_customer, created_at]
+      properties:
+        reference: {type: string, example: SHC-000001}
+        phone: {type: string, example: '+233241234567'}
+        name: {type: string}
+        email: {type: string}
+        phone_verified: {type: boolean}
+        in_store_customer: {type: string, nullable: true, description: 'Reference (CUS-000001) of the in-store customer with the same verified number.'}
+        created_at: {type: string, format: date-time}
+    ShopSignedIn:
+      type: object
+      required: [token, expires_at, customer]
+      properties:
+        token: {type: string, description: 'Shown once. Send as `Authorization: Customer <token>`.'}
+        expires_at: {type: string, format: date-time}
+        customer: {$ref: '#/components/schemas/ShopCustomer'}
+        cart: {allOf: [{$ref: '#/components/schemas/ShopCart'}], description: 'Present only when a `guest_cart_token` was sent.'}
+    ShopProfileUpdate:
+      type: object
+      properties:
+        name: {type: string, minLength: 1, maxLength: 120}
+        email: {type: string, format: email, maxLength: 254}
+    ShopDelete:
+      type: object
+      required: [confirm]
+      properties:
+        confirm: {type: string, enum: [DELETE]}
+    ShopAddress:
+      type: object
+      required: [recipient_name, line1, city]
+      properties:
+        id: {type: integer, readOnly: true}
+        label: {type: string, maxLength: 60}
+        recipient_name: {type: string, maxLength: 120}
+        phone: {type: string, maxLength: 20}
+        line1: {type: string, maxLength: 200}
+        line2: {type: string, maxLength: 200}
+        city: {type: string, maxLength: 100}
+        region: {type: string, maxLength: 100}
+        is_default: {type: boolean}
+    ShopCartLine:
+      type: object
+      required: [item_id, sku, name, image_url, quantity, unit_price, line_total, availability, issues]
+      properties:
+        item_id: {type: integer}
+        sku: {type: string}
+        name: {type: string}
+        image_url: {type: string, nullable: true}
+        quantity: {type: integer}
+        unit_price: {type: string, nullable: true, example: '1000.00', description: 'The maximum price at the pickup branch (never the minimum); null when the line is unavailable.'}
+        line_total: {type: string, nullable: true, example: '2000.00'}
+        availability: {type: string, nullable: true, enum: [in_stock, few, out_of_stock], description: 'Three states only, never a quantity. Null when unavailable.'}
+        issues: {type: array, items: {type: string, enum: [unavailable, out_of_stock, quantity_unavailable]}}
+    ShopPickupBranch:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+    ShopCart:
+      type: object
+      required: [pickup_branch, currency, lines, line_count, subtotal, issues, can_checkout]
+      properties:
+        pickup_branch: {allOf: [{$ref: '#/components/schemas/ShopPickupBranch'}], nullable: true}
+        currency: {type: string, example: GHS}
+        lines: {type: array, items: {$ref: '#/components/schemas/ShopCartLine'}}
+        line_count: {type: integer}
+        subtotal: {type: string, example: '4500.00', description: 'Lines that can be bought only.'}
+        issues: {type: array, items: {type: string, enum: [cart_empty, pickup_branch_required]}}
+        can_checkout: {type: boolean}
+    ShopGuestCartCreated:
+      type: object
+      required: [token, cart]
+      properties:
+        token: {type: string, description: 'Shown once. Send as the `X-Guest-Cart` header.'}
+        cart: {$ref: '#/components/schemas/ShopCart'}
+    ShopPickup:
+      type: object
+      required: [pickup_branch_id]
+      properties:
+        pickup_branch_id: {type: integer, nullable: true, minimum: 1}
+    ShopQuantity:
+      type: object
+      required: [quantity]
+      properties:
+        quantity: {type: integer, minimum: 1, maximum: 10}
+    ShopMerge:
+      type: object
+      required: [guest_cart_token]
+      properties:
+        guest_cart_token: {type: string, maxLength: 64}
+    ServicePaymentInput:
+      type: object
+      required: [kind, payment_method, amount]
+      properties:
+        kind: {$ref: '#/components/schemas/ServicePaymentKind'}
+        payment_method: {$ref: '#/components/schemas/PaymentMethodCode'}
+        amount: {type: string, example: '300.00', description: 'GHS, 2 decimal places, more than zero.'}
+        reference: {type: string, maxLength: 80, description: 'For example a mobile money transaction ID.'}
+        reason: {type: string, maxLength: 300, description: 'Required for a refund.'}
+    ServicePaymentReverse:
+      type: object
+      required: [reason]
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 300}
+    ServicePaymentSummary:
+      type: object
+      required: [charge, paid_total, balance, deposit_required]
+      properties:
+        charge: {$ref: '#/components/schemas/Money'}
+        paid_total: {$ref: '#/components/schemas/Money'}
+        balance: {$ref: '#/components/schemas/Money'}
+        deposit_required: {$ref: '#/components/schemas/Money'}
+    ServicePayment:
+      type: object
+      required: [id, job_id, receipt_number, kind, entry, payment_method, amount, signed_amount, reference, reason, received_by_name, received_at, reverses_receipt_number, reversed]
+      properties:
+        id: {type: integer}
+        job_id: {type: integer}
+        receipt_number: {type: string, example: SR-0001}
+        kind: {$ref: '#/components/schemas/ServicePaymentKind'}
+        entry: {type: string, enum: [payment, refund, reversal]}
+        payment_method: {$ref: '#/components/schemas/PaymentMethodCode'}
+        amount: {$ref: '#/components/schemas/Money'}
+        signed_amount: {type: string, example: '-50.00', description: 'Negative when money went out (a refund, or the reversal of a payment).'}
+        reference: {type: string}
+        reason: {type: string}
+        received_by_name: {type: string}
+        received_at: {type: string, format: date-time}
+        reverses_receipt_number: {type: string, nullable: true}
+        reversed: {type: boolean}
+    ServicePaymentWithSummary:
+      allOf:
+        - {$ref: '#/components/schemas/ServicePayment'}
+        - type: object
+          required: [summary]
+          properties:
+            summary: {$ref: '#/components/schemas/ServicePaymentSummary'}
     PaymentMethodCode:
       type: string
       enum: [cash, mobile_money, card]

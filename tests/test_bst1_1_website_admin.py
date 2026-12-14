@@ -248,6 +248,7 @@ def test_the_denial_list_is_every_contract_operation_but_the_session_and_notific
         for p, item in spec["paths"].items()
         for m in item
         if m in {"get", "post", "put", "patch", "delete"}
+        and not p.startswith("/api/v1/shop/")  # store customer endpoints: their own matrix (BST2 tests)
     }
     assert set(INVENTORY_OPS) == ops - NOT_INVENTORY
 
