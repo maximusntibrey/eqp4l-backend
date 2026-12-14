@@ -468,6 +468,9 @@ class ServicePayment(AppendOnlyModel):
     )
     reason = models.CharField(max_length=300, blank=True, default="")
     operation_id = models.UUIDField(null=True, blank=True, unique=True)  # idempotency
+    # BSV1.5: the receipt as it was when the money moved (a frozen record, like a sales receipt); the PDF is
+    # drawn from it alone, so it can be regenerated at any time and never changes afterwards.
+    snapshot = models.JSONField(default=dict, blank=True)
 
     class Meta:
         constraints = [
@@ -526,6 +529,7 @@ class TimelineKind(models.TextChoices):
     NOTE = "note"
     QUOTE = "quote"  # BSV1.4: a quote revision was issued, approved, declined or superseded
     PART = "part"  # BSV1.6: a part was issued to the job or returned to stock
+    PAYMENT = "payment"  # BSV1.5: money was taken, refunded or reversed
 
 
 class ServiceTimelineEntry(AppendOnlyModel):

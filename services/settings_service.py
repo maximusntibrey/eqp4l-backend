@@ -12,6 +12,13 @@ from roles.permissions import require_action
 from services.flag import get_settings
 from services.models import ServiceSettings
 
+# Draft intake-receipt wording (plan 5.6, owner decision 15: accepted as drafted, with a local consumer-rules
+# check before go-live). `{days}` is the abandoned-device period from the settings.
+ABANDONED_NOTICE = (
+    "Devices not collected within {days} days of the ready notice may be disposed of or sold to recover "
+    "repair and storage charges."
+)
+
 FIELDS = (
     "tolerance_percent",
     "tax_enabled",

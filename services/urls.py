@@ -1,6 +1,14 @@
 from django.urls import path
 
-from services import customer_views, event_views, job_views, part_views, quote_views, views
+from services import (
+    customer_views,
+    event_views,
+    job_views,
+    part_views,
+    payment_views,
+    quote_views,
+    views,
+)
 
 urlpatterns = [
     path("service-settings/", views.ServiceSettingsView.as_view(), name="service-settings"),
@@ -50,6 +58,22 @@ urlpatterns = [
         "service-jobs/<int:id>/parts/<int:part_id>/write-off/",
         part_views.PartWriteOffView.as_view(),
         name="service-part-write-off",
+    ),
+    path("service-jobs/<int:id>/payments/", payment_views.PaymentListView.as_view(), name="service-payments"),
+    path(
+        "service-jobs/<int:id>/payments/<int:payment_id>/reverse/",
+        payment_views.PaymentReverseView.as_view(),
+        name="service-payment-reverse",
+    ),
+    path(
+        "service-jobs/<int:id>/payments/<int:payment_id>/receipt/",
+        payment_views.PaymentReceiptView.as_view(),
+        name="service-payment-receipt",
+    ),
+    path(
+        "service-jobs/<int:id>/intake-receipt/",
+        payment_views.IntakeReceiptView.as_view(),
+        name="service-job-intake-receipt",
     ),
     path("service-jobs/<int:id>/events/", event_views.JobEventsView.as_view(), name="service-job-events"),
 ]
