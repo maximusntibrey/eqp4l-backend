@@ -51,6 +51,7 @@ INSTALLED_APPS = [
     "reports",
     "services",
     "shop",
+    "shop_accounts",
 ]
 
 AUTH_USER_MODEL = "accounts.User"
@@ -162,7 +163,7 @@ if not DEBUG or env.bool("SECURE_PROXY_SSL_HEADER_ENABLED", default=False):  # b
 CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS", default=[])
 CORS_EXPOSE_HEADERS = ["Retry-After"]
 # Every POST, PUT and PATCH sends Idempotency-Key; without it the browser preflight fails cross-site.
-CORS_ALLOW_HEADERS = (*default_headers, "idempotency-key")
+CORS_ALLOW_HEADERS = (*default_headers, "idempotency-key", "x-guest-cart")
 CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
 
@@ -189,7 +190,27 @@ THROTTLE_RATES = {
     "public_miss": env(
         "THROTTLE_PUBLIC_MISS", default="10/min"
     ),  # unknown/expired/revoked share tokens (B15.2)
+    # BST2.1: the customer sign-in (request a code, verify it), counted per client address
+    "shop_auth": env("THROTTLE_SHOP_AUTH", default="30/hour"),
+    # BST2.1/BST2.2: a signed-in customer's own endpoints, per customer
+    "shop_account": env("THROTTLE_SHOP_ACCOUNT", default="120/min"),
+    # BST2.2: creating guest carts, per client address
+    "shop_guest_cart": env("THROTTLE_SHOP_GUEST_CART", default="20/hour"),
 }
+
+# BST2.1 (CR17): customer accounts. Phone number plus an SMS code; no password. The SMS goes through an
+# adapter
+# (`shop_accounts.sms`): `fake` (default, nothing leaves the machine, codes are kept in a test outbox) or
+# `hubtel` (needs the owner's Hubtel keys: a gate, not wired yet). Values are the build defaults of OQ-BST2-1.
+SHOP_SMS_BACKEND = env.str("SHOP_SMS_BACKEND", default="fake")
+SHOP_CODE_TTL_SECONDS = env.int("SHOP_CODE_TTL_SECONDS", default=600)  # a code lives 10 minutes
+SHOP_CODE_MAX_ATTEMPTS = env.int("SHOP_CODE_MAX_ATTEMPTS", default=5)  # wrong guesses per code
+SHOP_CODE_RESEND_SECONDS = env.int("SHOP_CODE_RESEND_SECONDS", default=60)  # gap between two sends to a phone
+SHOP_CODES_PER_HOUR = env.int("SHOP_CODES_PER_HOUR", default=5)  # sends per phone per hour
+SHOP_LOCKOUT_AFTER = env.int("SHOP_LOCKOUT_AFTER", default=5)  # wrong codes in a row, then a lockout
+SHOP_LOCKOUT_MINUTES = env.int("SHOP_LOCKOUT_MINUTES", default=15)
+SHOP_SESSION_DAYS = env.int("SHOP_SESSION_DAYS", default=30)
+SHOP_UNVERIFIED_PURGE_DAYS = env.int("SHOP_UNVERIFIED_PURGE_DAYS", default=30)
 
 REST_FRAMEWORK = {
     "NUM_PROXIES": NUM_PROXIES,
@@ -212,7 +233,7 @@ REST_FRAMEWORK = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "Payless4Laptops Inventory API",
     "DESCRIPTION": "Inventory & warehouse system. The OpenAPI contract is the frontend's only link.",
-    "VERSION": "1.16.0",
+    "VERSION": "1.19.1",
     "SERVE_INCLUDE_SCHEMA": False,
     "ENUM_NAME_OVERRIDES": {
         "BranchTypeEnum": "branches.models.LocationKind",
@@ -236,6 +257,7 @@ SPECTACULAR_SETTINGS = {
         "ServiceTimelineKindEnum": "services.models.TimelineKind",
         "CmsKindEnum": "shop.cms_views.KINDS",
         "CmsStatusEnum": "shop.models.CmsStatus",
+        "ServicePaymentKindEnum": "services.models.PaymentKind",
     },
 }
 
