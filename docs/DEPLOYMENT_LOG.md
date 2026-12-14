@@ -14,7 +14,8 @@ Release checklist row (O3.6), copy for every release that migrates; a release is
 
 | Version | Environment | Backup id (verified restore) | Rehearsal report (O3.8) | Owner approval (who, when) | `AUTO_MIGRATE` is False | Gated job run (`scripts/migrate-gated.sh`, target, duration) | Smoke tests | Rollback ready |
 |---|---|---|---|---|---|---|---|---|
-| (next release) | Railway production | | | | | | | |
+| `v1.2.0` (backend `2789f8e`, frontend `ab056fd`, 2026-12-14) | Railway production | Not a full dump (no public DB address on Railway; production held only test data: 4 users, 1 item, 4 locations, no sales or stock). Logical export `backups/prod/prod-pre-v1.2.0-logical.json` (114 objects, local only). Standing owner waiver | Yes, via `scripts/migrate-gated.sh` after deploy (dry run first, 11 s): accounts 0006-0007, customers 0002, inventory 0020-0024, reports 0001, roles 0003, sales 0006-0008, services 0001-0006, shop 0001-0003, shop_accounts 0001, stock_ledger 0004-0005, transfers 0004, warehouse 0005-0006. Rehearsed on staging first (12 s) | Health 200, public items 200, `/auth/me/` 401, 0 unapplied migrations; staging smoke green after its migrate. Production sign-in not run by an agent | Redeploy previous deployment (`09c6cd8`); schema changes are additive except the B17.4 login-ID rename | Yes (owner, 2026-12-14, "go ahead with all") |
+| (next release) | Railway production | | | | | | |
 
 Notes:
 - 2026-11-30 O3.3 (production facts): NOT yet collected, needs the owner's go-ahead. Run `scripts/verify-prod-state.sh` in the production shell and paste: migration head, Postgres version, `MEDIA_ROOT` mount, backend commit.
