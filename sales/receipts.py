@@ -85,7 +85,16 @@ def with_staff_name(snapshot: dict[str, Any]) -> dict[str, Any]:
     if str(out.get("staff_name") or "").strip():
         return out
     login = str(out.get("staff") or "")
-    name = User.objects.filter(login_id=login).values_list("full_name", flat=True).first() if login else ""
+    name = ""
+    if login:
+        name = (
+            User.objects.filter(login_id=login).values_list("full_name", flat=True).first()
+            or (
+                # a retired ID (CR13 rename) still names its person
+                User.objects.filter(retired_ids__login_id=login).values_list("full_name", flat=True).first()
+            )
+            or ""
+        )
     out["staff_name"] = name or ""
     return out
 

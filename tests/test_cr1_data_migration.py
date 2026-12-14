@@ -13,6 +13,7 @@ from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 
 OLD = [("inventory", "0002_import_batches_immutable")]
+BEFORE_CR18 = [("inventory", "0022_b15_7_price_requests")]
 
 
 def _migrate(targets: list[tuple[str, str]]) -> object:
@@ -78,8 +79,7 @@ def test_legacy_fields_copied_to_dynamic_attributes_and_stock_untouched(old_apps
     assert before == {"stock_ledger_stockmovement": 1, "audit_auditevent": 1, "inventory_stockbalance": 1}
 
     # forward to the newest state
-    latest = MigrationExecutor(connection).loader.graph.leaf_nodes()
-    new_apps = _migrate(latest)
+    new_apps = _migrate(BEFORE_CR18)  # the CR1 copies are judged before CR18 adds name and brand
     NewItem = new_apps.get_model("inventory", "Item")  # type: ignore[attr-defined]
     NewAttribute = new_apps.get_model("inventory", "Attribute")  # type: ignore[attr-defined]
     NewCategory = new_apps.get_model("inventory", "Category")  # type: ignore[attr-defined]
@@ -182,7 +182,7 @@ def test_key_specs_are_copied_into_dynamic_attributes_before_the_column_is_dropp
     location = Location.objects.create(kind="warehouse", code="WH-K", name="K WH")
     Balance.objects.create(location=location, item=full, on_hand=3, reserved=1)
 
-    new_apps = _migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())
+    new_apps = _migrate(BEFORE_CR18)
     NewItem = new_apps.get_model("inventory", "Item")  # type: ignore[attr-defined]
     NewAttribute = new_apps.get_model("inventory", "Attribute")  # type: ignore[attr-defined]
 

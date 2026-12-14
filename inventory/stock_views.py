@@ -166,6 +166,8 @@ class BranchAvailabilityView(APIView):
                 {
                     "branch_id": b.pk,
                     "branch_name": b.name,
+                    "location_id": b.pk,
+                    "location_name": b.name,
                     "kind": b.kind,
                     "quantity": quantities.get(b.pk, 0),
                     "max_price": None if found is None else money(found.max_price),

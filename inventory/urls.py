@@ -23,6 +23,8 @@ urlpatterns = [
         name="category-attribute-detail",
     ),
     path("item-imports/", import_views.ItemImportView.as_view(), name="item-imports"),
+    path("item-imports/review/", import_views.ItemImportReviewView.as_view(), name="item-imports-review"),
+    path("item-imports/confirm/", import_views.ItemImportConfirmView.as_view(), name="item-imports-confirm"),
     path("items/", views.ItemListCreateView.as_view(), name="items"),
     path("costed-items/", views.CostedItemListView.as_view(), name="costed-items"),
     path("costed-items/<int:id>/", views.CostedItemDetailView.as_view(), name="costed-item-detail"),

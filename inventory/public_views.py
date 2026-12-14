@@ -6,7 +6,13 @@ KNOWN LIMIT (owner 2026-12-05, publish rule deferred to a later update): the ite
 Shows the BRANCH MAXIMUM price (the
 effective list price of the chosen branch, else the base maximum) and whether the item is in stock. It never
 returns the minimum, the cost, quantities, reorder levels or any branch other than the one asked for.
-Query: `q`, `category_id`, `attr[key]` (searchable attributes), `branch_id`, `in_stock`, `page`, `page_size`.
+Query: `q`, `category_id`, `attr[key]` (searchable attributes), `branch_id`, `in_stock`, `featured`, `page`,
+`page_size`.
+
+BST1.2 (CR17): the publish rule is settled: Active, priced and switched on online by Super Admin or
+Website Admin (`PATCH /online-items/{id}/`). Each row also carries the three-state `availability` (never a
+quantity) and `featured`. An optional `X-Api-Key` gives the storefront its own rate limit; the answer is
+cacheable with an ETag (`shop.cache`).
 """
 
 from typing import Any
@@ -22,11 +28,14 @@ from rest_framework.response import Response
 
 from accounts.serializers import ErrorSerializer
 from branches.models import Location, LocationKind
-from config.throttling import PublicRateThrottle
 from inventory.item_search import apply_attribute_filters, text_search
-from inventory.models import Attribute, Item, ItemImage, ItemStatus, StockBalance
+from inventory.models import Attribute, Item, ItemImage, StockBalance
 from inventory.pricing import effective_ranges
 from inventory.services import money
+from shop import availability as store_availability
+from shop.cache import cached
+from shop.catalogue import published_items
+from shop.publicauth import ApiKeyAuthentication, PublicKeyRateThrottle
 
 ERROR = OpenApiResponse(ErrorSerializer)
 
@@ -46,6 +55,8 @@ class PublicItemSerializer(serializers.Serializer[object]):
     image_urls = serializers.SerializerMethodField()
     max_price = serializers.SerializerMethodField()
     in_stock = serializers.BooleanField()
+    availability = serializers.SerializerMethodField()
+    featured = serializers.SerializerMethodField()
 
     @extend_schema_field(serializers.DictField())
     def get_attributes(self, obj: Item) -> dict[str, Any]:
@@ -67,18 +78,28 @@ class PublicItemSerializer(serializers.Serializer[object]):
         found = self.context["ranges"].get(obj.pk)
         return None if found is None else money(found.max_price)
 
+    @extend_schema_field(serializers.ChoiceField(choices=list(store_availability.STATES)))
+    def get_availability(self, obj: Item) -> str:
+        return str(self.context["availability"].get(obj.pk, store_availability.OUT_OF_STOCK))
+
+    @extend_schema_field(serializers.BooleanField())
+    def get_featured(self, obj: Item) -> bool:
+        online = getattr(obj, "online", None)
+        return bool(online and online.featured)
+
 
 class PublicQuerySerializer(serializers.Serializer[object]):
     q = serializers.CharField(required=False, allow_blank=True, max_length=100)
     category_id = serializers.IntegerField(required=False, min_value=1)
     branch_id = serializers.IntegerField(required=False, min_value=1)
     in_stock = serializers.ChoiceField(choices=["true", "false"], required=False)
+    featured = serializers.ChoiceField(choices=["true"], required=False)
 
 
 class PublicItemListView(generics.GenericAPIView[Item]):
-    authentication_classes: list[Any] = []
+    authentication_classes = [ApiKeyAuthentication]
     permission_classes = [AllowAny]
-    throttle_classes = [PublicRateThrottle]
+    throttle_classes = [PublicKeyRateThrottle]
     filter_backends = ()
     serializer_class = PublicItemSerializer  # type: ignore[assignment]
 
@@ -111,8 +132,8 @@ class PublicItemListView(generics.GenericAPIView[Item]):
         if branch_id is not None:
             held = held.filter(location_id=branch_id)
         qs: Any = (
-            Item.objects.filter(status=ItemStatus.ACTIVE, price__isnull=False, show_on_website=True)
-            .select_related("category")
+            published_items()
+            .select_related("category", "online")
             .prefetch_related(Prefetch("images", queryset=ItemImage.objects.filter(is_hidden=False)))
             .annotate(in_stock=Exists(held))
             .order_by("name", "id")
@@ -122,6 +143,8 @@ class PublicItemListView(generics.GenericAPIView[Item]):
         if "category_id" in params:
             qs = qs.filter(category_id=params["category_id"])
         qs = apply_attribute_filters(qs, request.query_params, params.get("category_id"))
+        if "featured" in params:
+            qs = qs.filter(online__featured=True)
         if "in_stock" in params:
             qs = qs.filter(in_stock=params["in_stock"] == "true")
         page = self.paginate_queryset(qs) or []
@@ -131,5 +154,9 @@ class PublicItemListView(generics.GenericAPIView[Item]):
         ):
             keys.setdefault(category_id, set()).add(key)
         ranges = effective_ranges([i.pk for i in page], branch_id)
-        data = PublicItemSerializer(list(page), many=True, context={"ranges": ranges, "keys": keys}).data
-        return self.get_paginated_response(data)
+        states = store_availability.per_branch([i.pk for i in page], [branch_id] if branch_id else None)
+        shown = {pk: store_availability.overall(by_branch.values()) for pk, by_branch in states.items()}
+        context = {"ranges": ranges, "keys": keys, "availability": shown}
+        data = PublicItemSerializer(list(page), many=True, context=context).data
+        envelope = self.get_paginated_response(data).data
+        return cached(request, envelope)

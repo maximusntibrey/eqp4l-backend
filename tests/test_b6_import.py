@@ -374,7 +374,7 @@ def test_every_bad_row_is_reported_with_its_csv_row_number_and_nothing_is_kept(w
         ",BadCat,Phone,Business,HP,G5,M5,new,1,10.00\n"  # row 6
         ",BadSub,Laptop,Tablet,HP,G6,M6,new,1,10.00\n"  # row 7
         ",BadCond,Laptop,Business,HP,G7,M7,broken,1,10.00\n"  # row 8
-        ",,Laptop,Business,HP,G8,M8,new,1,10.00\n"  # row 9: no name is fine now (B13.21: derived)
+        ",,Laptop,Business,HP,G8,M8,new,1,10.00\n"  # row 9: a new item needs a name (B18.1)
         ",BadCost,Laptop,Business,HP,G9,M9,new,1,1.234\n"  # row 10: 3 decimals
         ",Good2,Laptop,Business,HP,G10,M10,new,2,10.00\n"  # row 11 fine
         "UNKNOWN-SKU,,,,,,,,1,1.00\n"  # row 12: new SKU but item columns missing
@@ -388,12 +388,13 @@ def test_every_bad_row_is_reported_with_its_csv_row_number_and_nothing_is_kept(w
             (6, "category"),
             (7, "subtype"),
             (8, "condition"),
+            (9, "name"),  # B18.1: a new item needs its name
             (10, "unit_cost"),
             (12, "category"),
         ]
         assert all(e["message"] for e in report["errors"])
         assert (
-            report["items_created"] == 4 and report["opening_quantity_total"] == 9
+            report["items_created"] == 3 and report["opening_quantity_total"] == 8
         )  # the good rows, planned only
         assert nothing_written()
 

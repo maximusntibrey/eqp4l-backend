@@ -19,7 +19,14 @@ from tests import factories
 from tests.api import call, client_as
 
 ITEMS = "/api/v1/items/"
-SPECS = {"processor": "Core i5", "ram_gb": 16, "storage_gb": 512, "storage_type": "NVMe SSD"}
+SPECS = {
+    "name": "Test Laptop",
+    "brand": "Acme",
+    "processor": "Core i5",
+    "ram_gb": 16,
+    "storage_gb": 512,
+    "storage_type": "NVMe SSD",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -182,7 +189,8 @@ def test_a_brand_is_an_attribute_found_by_search_and_filter(users: dict[str, Any
     sa = client_as(users["sa"])
     made = make_item(sa, dynamic_attributes={**SPECS, "brand": "HP"})
     assert made["dynamic_attributes"]["brand"] == "HP" and "brand_id" not in made
-    assert make_item(sa)["dynamic_attributes"].get("brand") is None  # creatable without a brand
+    no_brand = call(sa, "POST", ITEMS, body(dynamic_attributes={"name": "No brand"}))
+    assert no_brand.status_code == 400  # B18.1: the brand is a required attribute
     assert [r["id"] for r in sa.get(ITEMS, {"q": "hp"}).json()["results"]] == [made["id"]]
     assert [r["id"] for r in sa.get(ITEMS, {"attr[brand]": "hp"}).json()["results"]] == [made["id"]]
 
@@ -288,7 +296,7 @@ def test_list_search_filters_and_pagination(users: dict[str, Any]) -> None:
     make_item(
         sa,
         category_id=part.pk,
-        dynamic_attributes={},
+        dynamic_attributes={"name": "Spare part", "brand": "Acme"},
     )
     Item.objects.filter(pk=a["id"]).update(status=ItemStatus.ACTIVE)
     ba = client_as(users["ba"])
@@ -298,9 +306,9 @@ def test_list_search_filters_and_pagination(users: dict[str, Any]) -> None:
 
     assert len(ids()) == 3
     assert ids(q="dell") == [b["id"]]  # a searchable attribute value
-    assert ids(q=a["sku"]) == [a["id"]] and sorted(ids(q="core i5")) == sorted(
+    assert ids(q=a["sku"]) == [a["id"]] and sorted(ids(q="test laptop")) == sorted(
         [a["id"], b["id"]]
-    )  # derived name
+    )  # the typed name
     assert ids(status="active") == [a["id"]] and len(ids(status="draft")) == 2
     assert len(ids(category_id=part.pk)) == 1
     page = ba.get(ITEMS, {"page_size": 2}).json()
@@ -316,11 +324,12 @@ def test_edit_audits_before_and_after_and_validates(users: dict[str, Any]) -> No
     sa = client_as(users["wa"])
     created = make_item(sa)
     url = f"{ITEMS}{created['id']}/"
-    changed = call(sa, "PATCH", url, {"dynamic_attributes": {"ram_gb": 32}})
+    new_values = {"name": "Renamed laptop", "brand": "Acme", "ram_gb": 32}
+    changed = call(sa, "PATCH", url, {"dynamic_attributes": new_values})
     assert (
-        changed.status_code == 200 and changed.json()["name"] != created["name"]
-    )  # the derived name follows
-    assert changed.json()["dynamic_attributes"] == {"ram_gb": 32} and "warnings" in changed.json()
+        changed.status_code == 200 and changed.json()["name"] == "Renamed laptop"
+    )  # the typed name is the item name
+    assert changed.json()["dynamic_attributes"] == new_values and "warnings" in changed.json()
     event = AuditEvent.objects.get(action="item_updated", target_ref=created["sku"])
     assert event.before_values is not None and event.after_values is not None
     assert event.before_values["name"] == created["name"]
@@ -328,9 +337,11 @@ def test_edit_audits_before_and_after_and_validates(users: dict[str, Any]) -> No
     assert call(sa, "PATCH", url, {"dynamic_attributes": {"ram_gb": "x"}}).status_code == 400
     assert call(sa, "PATCH", f"{ITEMS}99999/", {"dynamic_attributes": {}}).status_code == 404
     other = factories.category("Accessory")
-    ok = call(sa, "PATCH", url, {"category_id": other.pk})
+    assert call(sa, "PATCH", url, {"category_id": other.pk}).status_code == 400  # B18.1: name and brand again
+    both = {"name": "Cable", "brand": "Acme"}
+    ok = call(sa, "PATCH", url, {"category_id": other.pk, "dynamic_attributes": both})
     assert (
-        ok.status_code == 200 and ok.json()["dynamic_attributes"] == {}
+        ok.status_code == 200 and ok.json()["dynamic_attributes"] == both
     )  # the old category's specs do not carry over
 
 
@@ -370,7 +381,7 @@ def test_activation_needs_the_image_and_required_specs_then_discontinue_is_final
     users: dict[str, Any],
 ) -> None:
     wa = client_as(users["wa"])
-    created = make_item(wa, dynamic_attributes={"processor": "Core i5"})
+    created = make_item(wa, dynamic_attributes={"name": "Lap", "brand": "Acme", "processor": "Core i5"})
     url = f"{ITEMS}{created['id']}/status/"
     refused = call(wa, "POST", url, {"status": "active"})
     fields = {e["field"] for e in refused.json()["errors"]}
@@ -480,12 +491,14 @@ def test_patch_attributes_replaces_the_object(users: dict[str, Any]) -> None:
     wa = client_as(users["wa"])
     new = make_item(wa)
     url = f"{ITEMS}{new['id']}/"
-    assert call(wa, "PATCH", url, {"dynamic_attributes": {"ram_gb": 8}}).json()["dynamic_attributes"] == {
-        "ram_gb": 8
-    }  # not merged
-    assert call(wa, "PATCH", url, {"min_price": "1.00", "max_price": "2.00"}).json()[
-        "dynamic_attributes"
-    ] == {"ram_gb": 8}  # omitted: kept
+    eight = {"name": "Eight", "brand": "Acme", "ram_gb": 8}
+    assert (
+        call(wa, "PATCH", url, {"dynamic_attributes": eight}).json()["dynamic_attributes"] == eight
+    )  # not merged
+    assert (
+        call(wa, "PATCH", url, {"min_price": "1.00", "max_price": "2.00"}).json()["dynamic_attributes"]
+        == eight
+    )  # omitted: kept
 
 
 def test_me_exposes_the_set_price_permission_by_role(users: dict[str, Any]) -> None:

@@ -1,7 +1,7 @@
-"""B13.20, B13.21, B13.5 (CR1): the item form is a category, its attributes and a price range.
+"""B13.20, B18.1, B13.5 (CR1, CR18): the item form is a category, its attributes and a price range.
 
-The name is derived;
-an option still in use cannot be removed.
+The name is the typed Name (B18.1 reversed the system-made name of B13.21); an option still in use cannot
+be removed.
 """
 
 from decimal import Decimal
@@ -30,10 +30,10 @@ def phone() -> Category:
 
 
 def create(client: Any, category: Category, attributes: dict[str, Any] | None = None, **extra: Any) -> Any:
-    body: dict[str, Any] = {"category_id": category.pk, **extra}
-    if attributes is not None:
-        body["dynamic_attributes"] = attributes
-    return call(client, "POST", ITEMS, body)
+    """Name and Brand are built in and required (B18.1): a test that does not care gets defaults."""
+    given = attributes or {}
+    typed = {"name": f"{category.name} {given.get('model', 'item')}", "brand": "Acme", **given}
+    return call(client, "POST", ITEMS, {"category_id": category.pk, "dynamic_attributes": typed, **extra})
 
 
 # ---- B13.20: the form takes a category, attributes and the price range only ------------------------------
@@ -45,7 +45,7 @@ def test_an_item_saves_with_only_a_category_attributes_and_a_price(
     response = create(
         client_as(users["wa"]),
         phone,
-        {"model": "Galaxy S23", "storage_gb": 128},
+        {"name": "Galaxy S23", "brand": "Samsung", "model": "Galaxy S23", "storage_gb": 128},
         min_price="900.00",
         max_price="1100.00",
     )
@@ -53,11 +53,17 @@ def test_an_item_saves_with_only_a_category_attributes_and_a_price(
     body = response.json()
     assert body["status"] == "draft" and body["sku"].startswith("SKU-")
     assert (body["min_price"], body["max_price"], body["needs_minimum"]) == ("900.00", "1100.00", False)
-    assert body["dynamic_attributes"] == {"model": "Galaxy S23", "storage_gb": 128}
-    assert "brand_id" not in body and "brand_name" not in body  # a brand is an ordinary attribute (B14.3)
+    assert body["dynamic_attributes"] == {
+        "name": "Galaxy S23",
+        "brand": "Samsung",
+        "model": "Galaxy S23",
+        "storage_gb": 128,
+    }
+    assert body["name"] == "Galaxy S23" and body["display_name"] == "Samsung Galaxy S23"
+    assert "brand_id" not in body and "brand_name" not in body  # the brand is an attribute (B14.3, B18.1)
 
 
-def test_an_item_needs_only_a_category(users: dict[str, Any], phone: Category) -> None:
+def test_an_item_needs_a_category_a_name_and_a_brand(users: dict[str, Any], phone: Category) -> None:
     assert create(client_as(users["sa"]), phone).status_code == 201
     missing = call(client_as(users["sa"]), "POST", ITEMS, {})
     assert missing.status_code == 400 and missing.json()["errors"][0]["field"] == "category_id"
@@ -80,12 +86,16 @@ def test_a_retired_field_is_refused_naming_it_on_create_and_on_edit(
     assert again.status_code == 400 and again.json()["errors"][0]["field"] == field
 
 
-def test_a_brand_is_an_ordinary_attribute(users: dict[str, Any], phone: Category) -> None:
-    factories.attribute(phone, "brand", "text", is_searchable=True)
+def test_the_brand_is_a_required_locked_attribute(users: dict[str, Any], phone: Category) -> None:
     made = create(client_as(users["wa"]), phone, {"model": "A", "brand": "Samsung"})
     assert made.status_code == 201 and made.json()["dynamic_attributes"]["brand"] == "Samsung"
-    without = create(client_as(users["wa"]), phone, {"model": "B"})  # creatable without a brand
-    assert without.status_code == 201
+    without = call(
+        client_as(users["wa"]),
+        "POST",
+        ITEMS,
+        {"category_id": phone.pk, "dynamic_attributes": {"name": "B", "model": "B"}},
+    )  # B18.1: not creatable without a brand
+    assert without.status_code == 400
 
 
 @pytest.mark.parametrize("key", ["ba", "fs", "cw"])
@@ -93,66 +103,65 @@ def test_other_roles_cannot_write_items(key: str, users: dict[str, Any], phone: 
     assert create(client_as(users[key]), phone, {"model": "A"}).status_code == 403
 
 
-# ---- B13.21: the derived name ----------------------------------------------------------------------------
+# ---- B18.1: the typed name ------------------------------------------------------------------------------
 
 
-def test_the_name_is_the_category_and_the_main_attributes_with_their_units(
+def test_the_name_is_what_was_typed_whatever_the_other_attributes_say(
     users: dict[str, Any], phone: Category
 ) -> None:
     made = create(
         client_as(users["sa"]),
         phone,
-        {"model": "Galaxy S23", "storage_gb": 128, "colour": "Blue", "five_g": True},
+        {"name": "Galaxy S23", "model": "x", "storage_gb": 128, "colour": "Blue", "five_g": True},
     )
-    assert made.json()["name"] == "Phone Galaxy S23 128 GB 5G"  # colour is not a main attribute
+    assert made.json()["name"] == "Galaxy S23"  # not made from the category and its main attributes
 
 
-def test_an_empty_or_false_value_adds_nothing_and_no_values_fall_back_to_the_sku(
+def test_a_false_value_adds_nothing_to_the_name(users: dict[str, Any], phone: Category) -> None:
+    made = create(
+        client_as(users["sa"]), phone, {"name": "Galaxy", "model": "Galaxy", "five_g": False}
+    ).json()
+    assert made["name"] == "Galaxy" and made["display_name"] == "Acme Galaxy"
+
+
+def test_the_name_follows_what_is_typed_and_a_category_change_needs_it_again(
     users: dict[str, Any], phone: Category
 ) -> None:
     sa = client_as(users["sa"])
-    assert create(sa, phone, {"model": "Galaxy", "five_g": False}).json()["name"] == "Phone Galaxy"
-    bare = create(sa, phone).json()
-    assert bare["name"] == bare["sku"]
-
-
-def test_a_category_that_flags_nothing_uses_its_required_attributes() -> None:
-    from inventory.category_services import derive_item_name
-
-    cat = factories.category("Cable")
-    factories.attribute(cat, "length_m", "number", required=True, unit="m")
-    factories.attribute(cat, "note", "text")
-    assert derive_item_name(cat, {"length_m": 2, "note": "n"}, "SKU-1") == "Cable 2 m"
-    assert derive_item_name(cat, {"note": "n"}, "SKU-1") == "SKU-1"
-
-
-def test_the_name_follows_attribute_and_category_changes(users: dict[str, Any], phone: Category) -> None:
-    sa = client_as(users["sa"])
-    made = create(sa, phone, {"model": "Galaxy", "storage_gb": 64}).json()
-    edited = call(
-        sa, "PATCH", f"{ITEMS}{made['id']}/", {"dynamic_attributes": {"model": "Galaxy", "storage_gb": 256}}
-    )
-    assert edited.status_code == 200 and edited.json()["name"] == "Phone Galaxy 256 GB"
+    made = create(sa, phone, {"name": "Galaxy 64", "model": "Galaxy", "storage_gb": 64}).json()
+    typed = {"name": "Galaxy 256", "brand": "Acme", "model": "Galaxy", "storage_gb": 256}
+    edited = call(sa, "PATCH", f"{ITEMS}{made['id']}/", {"dynamic_attributes": typed})
+    assert edited.status_code == 200 and edited.json()["name"] == "Galaxy 256"
     price_only = call(sa, "PATCH", f"{ITEMS}{made['id']}/", {"min_price": "5.00", "max_price": "9.00"})
-    assert price_only.json()["name"] == "Phone Galaxy 256 GB"  # untouched attributes keep their name
+    assert price_only.json()["name"] == "Galaxy 256"  # untouched attributes keep their name
     other = factories.category("Tablet")
     factories.attribute(other, "screen", "decimal", show_in_list=True, unit="in")
-    moved = call(
+    refused = call(
         sa,
         "PATCH",
         f"{ITEMS}{made['id']}/",
         {"category_id": other.pk, "dynamic_attributes": {"screen": "10.5"}},
     )
+    assert refused.status_code == 400  # the old values do not carry over: type the name and brand again
+    moved = call(
+        sa,
+        "PATCH",
+        f"{ITEMS}{made['id']}/",
+        {
+            "category_id": other.pk,
+            "dynamic_attributes": {"name": "Tab 10", "brand": "Acme", "screen": "10.5"},
+        },
+    )
     assert moved.status_code == 200, moved.content
-    assert moved.json()["name"] == "Tablet 10.5 in"
+    assert moved.json()["name"] == "Tab 10"
 
 
-def test_the_derived_name_is_what_sales_stock_search_show(
+def test_the_typed_name_is_what_sales_stock_search_show(
     users: dict[str, Any], locations: dict[str, Any], phone: Category
 ) -> None:
     sa = client_as(users["sa"])
     made = create(
-        sa, phone, {"model": "Galaxy S23", "storage_gb": 128}, min_price="10.00", max_price="10.00"
+        sa, phone, {"name": "Galaxy S23 128 GB", "model": "S23"}, min_price="10.00", max_price="10.00"
     ).json()
     Item.objects.filter(pk=made["id"]).update(status="active")
     item = Item.objects.get(pk=made["id"])
@@ -168,9 +177,9 @@ def test_the_derived_name_is_what_sales_stock_search_show(
             "lines": [{"item_id": item.pk, "quantity": 1}],
         },
     )
-    assert sale.json()["lines"][0]["item_name"] == "Phone Galaxy S23 128 GB"
+    assert sale.json()["lines"][0]["item_name"] == "Galaxy S23 128 GB"
     stock_rows = call(client_as(users["ba"]), "GET", "/api/v1/stock/").json()["results"]
-    assert stock_rows[0]["item_name"] == "Phone Galaxy S23 128 GB"
+    assert stock_rows[0]["item_name"] == "Galaxy S23 128 GB"
     branches = call(client_as(users["ba"]), "GET", f"{ITEMS}{item.pk}/branch-availability/")
     assert (
         branches.status_code == 200
@@ -189,20 +198,20 @@ def test_the_image_is_still_needed_to_activate_and_activation_still_needs_the_re
     assert {"image", "dynamic_attributes.model"} <= fields or {"image", "dynamic_attributes"} <= fields
 
 
-def test_the_duplicate_warning_uses_the_derived_name(users: dict[str, Any], phone: Category) -> None:
+def test_the_duplicate_warning_uses_the_typed_name(users: dict[str, Any], phone: Category) -> None:
     sa = client_as(users["sa"])
-    one = create(sa, phone, {"model": "Galaxy", "storage_gb": 128}).json()
-    two = create(sa, phone, {"model": "Galaxy", "storage_gb": 128}).json()
+    one = create(sa, phone, {"name": "Galaxy 128", "model": "Galaxy"}).json()
+    two = create(sa, phone, {"name": "Galaxy 128", "model": "Galaxy"}).json()
     assert two["warnings"][0]["code"] == "duplicate_name_model" and two["warnings"][0]["item_id"] == one["id"]
 
 
-def test_an_item_with_a_price_but_no_attributes_still_saves_and_audits(
+def test_an_item_with_a_price_and_only_the_built_in_attributes_saves_and_audits(
     users: dict[str, Any], phone: Category
 ) -> None:
     made = create(client_as(users["wa"]), phone, None, min_price="1.00", max_price="2.00").json()
     assert ItemPrice.objects.get(item_id=made["id"]).max_price == Decimal("2.00")
     event = AuditEvent.objects.get(action="item_created")
-    assert event.after_values["name"] == made["sku"] and event.after_values["category_id"] == phone.pk  # type: ignore[index]
+    assert event.after_values["name"] == made["name"] and event.after_values["category_id"] == phone.pk  # type: ignore[index]
 
 
 # ---- B13.5: option safety --------------------------------------------------------------------------------

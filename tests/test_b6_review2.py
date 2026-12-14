@@ -131,9 +131,9 @@ def test_a_repeated_column_name_is_refused(users: dict[str, Any], locations: Any
 
 def test_a_row_with_extra_cells_is_a_row_error(users: dict[str, Any], locations: Any) -> None:
     factories.category("Accessory")
-    header = "sku,category,opening_quantity,unit_cost"
-    good = ",Accessory,1,2.00\n"
-    text = f"{header}\n,Accessory,1,2.00,oops\n{good}"
+    header = "sku,category,name,brand,opening_quantity,unit_cost"
+    good = ",Accessory,N,B,1,2.00\n"
+    text = f"{header}\n,Accessory,N,B,1,2.00,oops\n{good}"
     report = send(client_as(users["wa"]), text, dry_run=False).json()
     assert not report["committed"] and [(e["row"]) for e in report["errors"]] == [2]
     assert "extra" in report["errors"][0]["message"].lower()

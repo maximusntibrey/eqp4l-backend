@@ -16,7 +16,7 @@ Decisions, assumptions and the roles summary are in the Overview tab. Decisions 
 
 - **Locations (Built):** one table of locations of kind warehouse or branch; several warehouses are allowed. Each location holds its own stock balances.
 - **Roles (Built):** Super Admin (SA), Warehouse Admin (WA), Branch Admin (BA), Front Staff (FS). One account per person. Only Super Admins assign more than one role. The role `central_warehouse` exists in code and is formalised in the CR2 matrix: `central_warehouse` is the all-warehouses role (owner decision 2026-11-30): not read-only, it has Super-Admin-level view and management of every warehouse, but no selling and no user management; exact action list is a default to confirm (B12.1, D10). **Built (B12.1):** it acts in every warehouse and never in a branch (`can_act_in`), with intake, assignment, adjustment, warehouse page and stock reports; no selling, user, cost, catalogue, price, audit or dashboard action; the questions for the owner are at the end of section A of `PERMISSION_TABLE.md`.
-- **Login IDs (Built):** `SA-####` for Super Admins, `USR-####` for everyone else, never reused. Login lockout (5 failures per 15 minutes per login ID and IP), Argon2, 10-character minimum, one-time password shown once, forced change at first login.
+- **Login IDs (Built; CR13, B17.4):** `SA-####` Super Admin, `WA-####` Warehouse Admin, `BA-####` Branch Admin, `USR-####` everyone else (Front Staff, Central Warehouse); one counter per prefix, never reused. Existing Warehouse and Branch Admins were renamed by migration `accounts.0007` (owner decision 2026-12-08: take a backup first; deploy with the release only). The old ID goes to `RetiredLoginId` (append-only, unique): it no longer signs in, is never issued again, and still resolves to the person on old receipts and in the audit scope; audit rows keep the old text. The immutability trigger stays, and allows a change only inside a transaction that sets `app.login_id_rename` (the migration). A later role change does not rename the ID (OQ-B17-2). Login lockout (5 failures per 15 minutes per login ID and IP), Argon2, 10-character minimum, one-time password shown once, forced change at first login.
 - **Super Admin (Built):** can do everything in every branch; actions are recorded under the SA's own ID. Self-approval is allowed and flagged.
 - **Front staff (Built):** choose a working branch after login; the server scopes every request to it. The first branch chosen on an Africa/Accra day is restored at later logins that day.
 - **Final permission matrix (CR2):** `docs/design/PERMISSION_TABLE.md`. Every row is enforced server-side with a 403 and a test per role and action (`tasks.md` B12.1, B13.2, B13.15).
@@ -36,7 +36,7 @@ Decisions, assumptions and the roles summary are in the Overview tab. Decisions 
 | Capability | Status |
 |---|---|
 | Create, rename, reorder, deactivate and reactivate categories (SA, WA). Never hard-deleted: no delete endpoint, `Item.category` is protected | Built (B11.1, B11.2) |
-| Category internal key unique, case-insensitive name unique at database level | Built (B12.2: constraint on lower(name), inventory 0010) |
+| Category internal key unique, case-insensitive name unique at database level | Built (B12.2: constraint on lower(name), inventory 0010). CR11 (B17.3): a category is written with a name and its attributes only; the key is derived from the name on create (`gaming-laptop`, `-2` on a clash), fixed, read-only. No schema change. `is_active` and the display order stay (deactivate and reorder), OQ-B17-3 |
 | Attribute fields: label, internal key unique within the category, data type, required, options, order, active flag | Built |
 | Attribute data types: text, number (integer), decimal, yes/no, single-select, multi-select | Built |
 | Attribute type `date` (ISO 8601 text, a real calendar day) | Built (B12.3) |
@@ -55,7 +55,7 @@ Item fields: name, SKU, category, status, description or notes, one image, `show
 - Status Draft, Active or Discontinued; only Active items can be received, assigned or sold; Discontinued is final; items with history are never deleted (Built).
 - Edits are audited with before and after values; duplicate warnings on near-identical name (Built; the warning is keyed on brand today and must change with B14.3).
 - Pictures: one image today, JPEG, PNG or WebP up to 5 MB (Built). Several pictures with an order and size limits: Planned (B15.9, P2).
-- Base price range (min and max): Built (section 4; `selling_price` stays a read-only alias of the maximum until B13.4's contract sync). The item form takes only a category, its attribute values and the range; the name is derived (B13.20, B13.21).
+- Base price range (min and max): Built (section 4; `selling_price` stays a read-only alias of the maximum until B13.4's contract sync). The item form takes only a category, its attribute values and the range (B13.20); the item name is the typed Name, a built-in locked attribute of every category together with Brand (B18.1, CR18; the system-made name of B13.21 is reversed).
 - Cost: recorded at goods receipt, stored in a separate table as average cost, never serialised for BA, FS (Built).
 - Reorder level per item per location and optional bin label on stock rows (Built).
 
@@ -70,8 +70,10 @@ Attribute definitions are relational (`Attribute` table); attribute values are J
 
 ### 3.6 Bulk import and export
 
-- Built: CSV import with dry run, row-numbered error report and opening balances written through the stock service. Columns beyond the base ones are attribute keys of the row's category (B11.3: no hard-coded legacy columns; a header that matches no attribute is refused, a row naming an attribute its category lacks is a row error; B14.10 completes the format). It still carries `brand` and a single `selling_price`.
+- Built: CSV import with dry run, row-numbered error report and opening balances written through the stock service. Columns beyond the base ones are attribute keys of the row's category (B11.3: no hard-coded legacy columns; a header that matches no attribute is refused, a row naming an attribute its category lacks is a row error; B14.10 completes the format). B18.1 (CR18) brings the `name` and `brand` columns back as the built-in attributes; a single `selling_price` is not accepted.
 - Planned (B14.10): generic import with category plus attribute keys and price min and max, no hard-coded columns. Planned (B14.9): block or flag opening-balance imports at branches because they create branch stock with no warehouse source.
+- **CR10 review flow (Built, B17.2):** `POST /item-imports/review/` sorts the rows into ready, to fix and duplicates and writes nothing; `POST /item-imports/confirm/` takes the reviewed and corrected rows, checks them all again, drops duplicates again and imports in one transaction, or imports nothing when a row is still incomplete. No state is kept between the steps. The one-step `POST /item-imports/` is unchanged. "Duplicate" = the same SKU, or without a SKU the same category and attribute values (case and spaces ignored); price, quantity and cost are not part of the identity (OQ-B17-4).
+- **CR14 role-scoped assignment (Built, B17.5):** `roles/constants.py` holds the permissions each role may hold and the location kind it takes; the server refuses anything else and `GET /users/assignment-rules/` publishes it for the user screens.
 - Every export is audited (Built for the activity-log CSV export; other exports are Sprint 9).
 
 ### 3.7 One-off data migration of existing data (CR1)
@@ -176,7 +178,7 @@ Customer name and contact number are required on every sale; email is optional a
 
 - The audit trail is append-only (model and database triggers) and read-only for everyone including SA (Built).
 - **Access rules (Built, B14.1; sweep B14.12):** FS has no access: 403 on every audit endpoint, export and dashboard widget, and no menu entry (tested). BA sees events by users of the own branch. WA sees events by users in the warehouse scope, including their own item, category and price events. SA sees everything with filters for job type or role, date range, branch, action type and user. Scope is applied in the backend query. Built today: BA and WA are scoped by the event's location, not by the acting user; events without a location (category, item, price, user changes) are visible to SA only; there is no role filter.
-- **Where audit data is exposed (Built):** `GET /activity-log/`, `GET /activity-log/export/` (CSV, 5000 rows, formula-injection guard), `GET /dashboard/` field `recent_activity`, the `/auth/me/` Activity link, and `/admin/` (mounted, no models registered; removal is planned, B16.3). Before and after JSON is stored but not serialised.
+- **Where audit data is exposed (Built):** `GET /activity-log/`, `GET /activity-log/export/` (CSV, 5000 rows, formula-injection guard), `GET /dashboard/` field `recent_activity`, the `/auth/me/` Activity link, and nothing else (the Django `/admin/` is removed and answers 404, B16.3). Before and after JSON is stored but not serialised.
 - **Events to log:** category, attribute, item, price and range changes; warehouse intake, adjustment, assignment, receipt and rejection; sale with entered against list price and blocked out-of-range attempts; receipt download and share; report generation and download; price change requests; user changes with who, what, when, before and after. Built: category and attribute changes (no location), item changes, goods receipts, stock posts, dispatches, shortfall resolutions, sales and cancellations, CSV imports, user changes, login events. The rest is Planned (B14.5, B14.6, B15.4).
 - No customer contact details and no cost in before and after values (Planned rule and test, B14.12).
 - The stock ledger is append-only and every movement references its source (Built).
@@ -190,7 +192,7 @@ Customer name and contact number are required on every sale; email is optional a
 
 ## 11. Non-functional requirements
 
-- **Security (Built):** deny-by-default permissions, Argon2, sessions with CSRF, login lockout, HTTPS settings, CORS allow-list, idempotency on writes, secrets only in the environment. **Planned:** general API throttling and proxy-aware client IP (B13.3; today the login lockout keys on `REMOTE_ADDR`, wrong behind the Railway proxy), removal of the unused `/admin/` URL, role-aware serializers with a per-role response-schema test so the minimum price never leaks (B13.6, X14.1), a customer PII leak test (X15.1).
+- **Security (Built):** deny-by-default permissions, Argon2, sessions with CSRF, login lockout, HTTPS settings, CORS allow-list, idempotency on writes, secrets only in the environment. **Planned:** general API throttling and proxy-aware client IP (B13.3; today the login lockout keys on `REMOTE_ADDR`, wrong behind the Railway proxy), role-aware serializers with a per-role response-schema test so the minimum price never leaks (B13.6, X14.1), a customer PII leak test (X15.1).
 - **Data integrity (Built):** transactions and row locks for every stock change, idempotency keys, timezone-aware timestamps (Africa/Accra).
 - **Performance:** search and lists within about two seconds under normal load. Item search uses `icontains` with no trigram index and JSONB values have no GIN index yet (B12.4, B13.13).
 - **Reliability:** daily backups and a tested restore are required; hosted production backups are not in place (DevOps O3.7, O3.9).
@@ -238,3 +240,5 @@ Acceptance for Sprints 4 to 11 is in `tasks.md` under each sprint.
 
 - **Barcodes and labels, scanning, per-piece records and serial numbers:** out of scope. Ledger rows keep a stable source reference and line ID so a unit link can be added later (GAP-C02).
 - POS integration and hardware, bundles, stocktake workflow, repair tracking, SMS notifications, offline mode.
+
+- **Branch adjustments and reversals (Built, B16.1, contract 1.1.0):** `GET/POST /branch-adjustments/`, `GET /branch-adjustments/{id}/`, `POST /branch-adjustments/{id}/decision/`. A request (SA, BA own branch, FS working branch; OQ-78) changes no stock; approval (SA, BA own branch, never their own request; SA self-approval flagged) posts a normal `StockAdjustment` through the one stock service (ledger and audit in the same transaction, never negative or below reserved); a reversal is a compensating adjustment linked to the original (`reverses`, ledger `reverses_movement`). Request, decision, lines and adjustment are append-only.

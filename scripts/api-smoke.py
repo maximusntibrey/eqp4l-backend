@@ -7,7 +7,7 @@ as "403 (role)" and is fine.
 
     python scripts/api-smoke.py --login SA-0001 --password '<DEV_SA_0001_PASSWORD>'
     python scripts/api-smoke.py --base http://localhost:8000 --origin http://localhost:5173 \
-        --login USR-0001 --password '...'     # password may also come from API_SMOKE_PASSWORD
+        --login WA-0001 --password '...'     # password may also come from API_SMOKE_PASSWORD
 
 Writes (SA/WA/BA/FS as allowed): a draft item, a user, a branch, a goods receipt, a dispatch received at a
 branch, a sale cancelled again, a CSV import dry run. They are real rows in the target database, so use a
@@ -203,9 +203,15 @@ def cycles(s: Smoke) -> None:
     if category:
         s.call("GET", f"/api/v1/categories/{category['id']}/")
     if "items.manage" in permissions and category:
-        values = (
-            {"note": f"smoke {tag}"} if first(category.get("attributes", []), internal_key="note") else {}
-        )
+        # Name and Brand are locked, required attributes of every category (B18.1)
+        # older deployed code has no such attributes: send each only when the category has it
+        values = {}
+        if first(category.get("attributes", []), internal_key="name"):
+            values["name"] = f"Smoke item {tag}"
+        if first(category.get("attributes", []), internal_key="brand"):
+            values["brand"] = "Smoke"
+        if first(category.get("attributes", []), internal_key="note"):
+            values["note"] = f"smoke {tag}"
         status, item = s.call(
             "POST",
             "/api/v1/items/",
@@ -301,7 +307,11 @@ def cycles(s: Smoke) -> None:
         status, sale = s.call(
             "POST",
             "/api/v1/sales/",
-            {"payment_method": "cash", "lines": [{"item_id": active["id"], "quantity": 1}]},
+            {
+                "payment_method": "cash",
+                "customer": {"name": "API Smoke", "phone": "0240000001"},
+                "lines": [{"item_id": active["id"], "quantity": 1}],
+            },
         )
         if status == 201 and "sales.cancel" in permissions:
             s.call(

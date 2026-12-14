@@ -190,13 +190,16 @@ def update_managed_user(request: HttpRequest, actor: User, user_id: int, data: d
         if not name:
             raise ApiError(400, "validation_error", "Enter a full name.", "full_name")
         replace_roles(user, codes, actor)
-        if c.FRONT_STAFF not in codes and c.RECEIVE_STOCK in active_grants(user):  # s3: Front Staff only
-            UserPermission.objects.filter(
-                user=user, permission=c.RECEIVE_STOCK, revoked_at__isnull=True
-            ).update(revoked_at=timezone.now(), revoked_by=actor)
+        allowed = set(c.allowed_permissions(codes))
+        for held in sorted(
+            set(active_grants(user)) - allowed
+        ):  # CR14: a role change drops what it no longer offers
+            UserPermission.objects.filter(user=user, permission=held, revoked_at__isnull=True).update(
+                revoked_at=timezone.now(), revoked_by=actor
+            )
             _audit(
                 request, actor, "permission_revoked", user,
-                before={"permission": c.RECEIVE_STOCK}, after={"reason": "role change"},
+                before={"permission": held}, after={"reason": "role change"},
             )  # fmt: skip
         user.full_name, user.permanent_location, user.updated_by = name, location, actor
         user.save()
@@ -278,8 +281,14 @@ def set_person_permissions(request: HttpRequest, actor: User, user_id: int, code
         user = User.objects.select_for_update().filter(pk=user_id).first()
         if user is None:
             raise ApiError(404, "not_found", "No such user.")
-        if c.RECEIVE_STOCK in wanted and c.FRONT_STAFF not in role_codes(user):
-            raise ApiError(400, "validation_error", "Only Front Staff can hold Receive stock.", "permissions")
+        not_for_role = sorted(wanted - set(c.allowed_permissions(role_codes(user))))
+        if not_for_role:  # CR14: only what the user's role offers
+            raise ApiError(
+                400,
+                "validation_error",
+                f"The role of this user cannot hold: {', '.join(not_for_role)}.",
+                "permissions",
+            )
         held = set(active_grants(user))
         now = timezone.now()
         for code in sorted(wanted - held):

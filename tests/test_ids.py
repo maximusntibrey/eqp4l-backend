@@ -1,4 +1,5 @@
-"""B2.2 / B2.6: SA-0001 and USR-0001 IDs: generated under a lock, immutable, never reused."""
+"""B2.2 / B2.6 (B17.4: WA- and BA- by role): SA-, WA-, BA- and USR- IDs: generated under a lock, immutable,
+never reused."""
 
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +18,7 @@ from roles.services import role_codes
 pytestmark = pytest.mark.django_db
 
 
-def test_super_admins_get_sa_ids_and_everyone_else_usr_ids(locations: dict[str, Any]) -> None:
+def test_ids_follow_the_role(locations: dict[str, Any]) -> None:
     sa1, _ = create_user(full_name="One", role_codes=["super_admin"])
     wa, _ = create_user(full_name="Two", role_codes=["warehouse_admin"], permanent_location=locations["wh"])
     ba, _ = create_user(full_name="Three", role_codes=["branch_admin"], permanent_location=locations["a"])
@@ -25,12 +26,12 @@ def test_super_admins_get_sa_ids_and_everyone_else_usr_ids(locations: dict[str, 
     sa2, _ = create_user(full_name="Five", role_codes=["super_admin"])
     assert [u.login_id for u in (sa1, wa, ba, fs, sa2)] == [
         "SA-0001",
+        "WA-0001",
+        "BA-0001",
         "USR-0001",
-        "USR-0002",
-        "USR-0003",
         "SA-0002",
     ]
-    assert all(re.fullmatch(r"(SA|USR)-\d{4,}", u.login_id) for u in (sa1, wa, ba, fs, sa2))
+    assert all(re.fullmatch(r"(SA|WA|BA|USR)-\d{4,}", u.login_id) for u in (sa1, wa, ba, fs, sa2))
 
 
 def test_a_deactivated_users_id_is_never_issued_again() -> None:

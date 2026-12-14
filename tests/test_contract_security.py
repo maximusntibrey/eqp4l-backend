@@ -11,6 +11,11 @@ from django.core.management import call_command
 CONTRACT = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.yaml"
 METHODS = {"get", "post", "put", "patch", "delete"}
 COST_KEYS = {"cost", "unit_cost", "average_cost", "unit_cost_snapshot"}
+# BSV1.7 (plan section 6, decision 11): in Services a Branch Admin sees parts cost, vendor fees and margin of
+# the OWN branch's jobs, so these two optional properties are reachable from a BA operation. They are gated by
+# the serializer (Front Staff never get the key; the Branch Admin gets no job cost lines) and every services
+# endpoint is leak-tested in tests/test_bsv1_7_services_permissions.py. Nothing else may be added here.
+SERVICES_ROLE_GATED_COST = {("ServiceJobPart", "unit_cost"), ("ServiceJobDetail", "cost")}
 
 
 @pytest.fixture(scope="module")
@@ -65,7 +70,7 @@ def test_no_cost_property_reachable_by_branch_roles(spec: dict[str, Any]) -> Non
         for prop in sub.get("properties", {})
         if prop in COST_KEYS
     }
-    assert found == set()
+    assert found - SERVICES_ROLE_GATED_COST == set()
 
 
 def test_cost_variants_only_on_sa_wa_operations(spec: dict[str, Any]) -> None:

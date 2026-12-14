@@ -12,12 +12,23 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
+from inventory.category_services import display_name
 from inventory.models import Attribute, AttributeDataType, Category, Item, ItemStatus, StockBalance
 from inventory.services import money
 from stock_ledger.models import StockMovement
 
 
 class AttributeSerializer(serializers.ModelSerializer[Attribute]):
+    is_locked = serializers.SerializerMethodField()  # B18.1: Name and Brand are built in
+    locked_role = serializers.SerializerMethodField()
+
+    def get_is_locked(self, obj: Attribute) -> bool:
+        return bool(obj.locked_role)
+
+    @extend_schema_field(serializers.ChoiceField(choices=["name", "brand"], allow_null=True))
+    def get_locked_role(self, obj: Attribute) -> str | None:
+        return obj.locked_role or None
+
     class Meta:
         model = Attribute
         fields = [
@@ -33,6 +44,8 @@ class AttributeSerializer(serializers.ModelSerializer[Attribute]):
             "help_text",
             "is_searchable",
             "show_in_list",
+            "is_locked",
+            "locked_role",
         ]
 
 
@@ -51,14 +64,6 @@ class CategorySerializer(serializers.ModelSerializer[Category]):
         ]
 
 
-class CategoryWriteSerializer(serializers.Serializer[object]):
-    """Create needs internal_key and name; PATCH sends name and/or is_active (the key is fixed)."""
-
-    internal_key = serializers.CharField(max_length=50, required=False)
-    name = serializers.CharField(max_length=50, required=False)
-    is_active = serializers.BooleanField(required=False)
-
-
 class AttributeWriteSerializer(serializers.Serializer[object]):
     """Create needs name and data_type (the key is generated from the name when omitted); PATCH sends name,
     options, required, is_active, unit, help_text, is_searchable and show_in_list."""
@@ -73,6 +78,15 @@ class AttributeWriteSerializer(serializers.Serializer[object]):
     help_text = serializers.CharField(max_length=200, allow_blank=True, required=False)  # type: ignore[assignment]
     is_searchable = serializers.BooleanField(required=False)
     show_in_list = serializers.BooleanField(required=False)
+
+
+class CategoryWriteSerializer(serializers.Serializer[object]):
+    """CR11 (B17.3): a category is a name plus its attributes. Create takes `name` and optional `attributes`
+    (the key is derived from the name and fixed); PATCH sends `name` and/or `is_active`."""
+
+    name = serializers.CharField(max_length=50, required=False)
+    is_active = serializers.BooleanField(required=False)
+    attributes = AttributeWriteSerializer(many=True, required=False)
 
 
 class ReorderSerializer(serializers.Serializer[object]):
@@ -120,6 +134,8 @@ class ItemSerializer(serializers.ModelSerializer[Item]):
     needs_minimum = serializers.SerializerMethodField()  # B13.17: priced but no minimum, so it cannot be sold
     selling_price = serializers.SerializerMethodField()  # read-only alias of max_price during the transition
     list_columns = serializers.SerializerMethodField()  # B13.13: the show_in_list attributes of the category
+    brand = serializers.SerializerMethodField()  # B18.1: the locked Brand attribute, for convenience
+    display_name = serializers.SerializerMethodField()  # B18.1: the typed Name shown with the Brand
 
     class Meta:
         model = Item
@@ -127,6 +143,8 @@ class ItemSerializer(serializers.ModelSerializer[Item]):
             "id",
             "sku",
             "name",
+            "brand",
+            "display_name",
             "category_id",
             "description",
             "unit_of_measure",
@@ -184,6 +202,13 @@ class ItemSerializer(serializers.ModelSerializer[Item]):
     def get_selling_price(self, obj: Item) -> str | None:
         return self.get_max_price(obj)
 
+    def get_brand(self, obj: Item) -> str | None:
+        value = (obj.dynamic_attributes or {}).get("brand")
+        return value if isinstance(value, str) and value else None
+
+    def get_display_name(self, obj: Item) -> str:
+        return display_name(obj.name, self.get_brand(obj))
+
     @extend_schema_field(ListColumnSerializer(many=True))
     def get_list_columns(self, obj: Item) -> list[dict[str, Any]]:
         return list_columns(obj, self.context)
@@ -219,7 +244,7 @@ class ItemWithCostAndWarningsSerializer(ItemWithCostSerializer):
 
 
 RETIRED_ITEM_WRITE_FIELDS = {
-    "name": "The name is made from the category and its main attributes; do not send it.",
+    "name": "Send the name as dynamic_attributes.name (a built-in attribute of every category).",
     "description": "description is no longer part of the item form.",
     "show_on_website": "show_on_website is no longer part of the item form.",
     "search_keywords": "search_keywords is no longer part of the item form.",
@@ -314,6 +339,8 @@ class StockBalanceWithCostSerializer(StockBalanceSerializer):
 class BranchAvailabilitySerializer(serializers.Serializer[object]):
     branch_id = serializers.IntegerField()
     branch_name = serializers.CharField()
+    location_id = serializers.IntegerField()  # B17.6 (CR15): same as `branch_id`
+    location_name = serializers.CharField()  # B17.6 (CR15): same as `branch_name`
     kind = serializers.ChoiceField(choices=["branch", "warehouse"])
     quantity = serializers.IntegerField(min_value=0)
     max_price = serializers.CharField(allow_null=True)  # B14.7: the location's maximum (list) price, no range

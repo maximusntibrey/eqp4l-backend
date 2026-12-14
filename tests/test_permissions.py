@@ -67,18 +67,34 @@ EXPECTED: dict[str, set[str]] = {
     "notifications.view": {SA, WA, BA, FS, CW},  # B12.10
     "customers.view": {SA, WA, BA, FS},  # M25 (B13.18): BA and FS see their own branch's customers
     "customers.edit": {SA, WA},  # M26
+    "adjustments.request": {SA, BA, FS},  # M27 (B16.1)
+    "adjustments.approve": {SA, BA},  # M28 (B16.1)
+    # CR17 (BST1.1): Website Admin (WSA) is checked in tests/test_bst1_1_website_admin.py
+    "shop.content.manage": {SA},  # S1
+    "shop.catalogue.publish": {SA},  # S2
+    "shop.orders.view": {SA},  # S3
+    "shop.orders.manage": {SA},  # S4
+    "shop.orders.fulfil": {SA, BA, FS},  # S5 (own branch)
+    "shop.reports.view": {SA},  # S6
+    "shop.settings.manage": {SA},  # S7
+    # CR16 (BSV1.1, PERMISSION_TABLE section D): tests/test_bsv1_1_services_foundation.py checks the cells
+    "services.view": {SA, WA, BA, FS},  # V1 (BA and FS: own branch)
+    "services.manage": {SA, WA, BA, FS},  # V2
+    "services.assign": {SA, WA, BA},  # V3
+    "services.catalog.manage": {SA, WA},  # V4
+    "services.settings.manage": {SA},  # V5
 }
 MENUS = {
     FS: ["Sell", "Find", "Stock", "Receive", "Sales"],
     BA: ["Home", "Sell", "Find", "Stock", "Receive"],
     WA: ["Home", "Items", "Receive stock", "Dispatch", "Find"],
     CW: ["Stock", "Receipts", "Dispatch", "Find"],
-    SA: ["Home", "Items", "Warehouse", "Branches", "Users"],
+    SA: ["Home", "Items", "Warehouse", "Branches and warehouses", "Users"],
 }
 
 
 def test_expected_matrix_covers_every_action() -> None:
-    assert set(EXPECTED) == set(ACTIONS) and len(ACTIONS) == 38
+    assert set(EXPECTED) == set(ACTIONS) and len(ACTIONS) == 52
 
 
 def test_effective_actions_match_the_permission_table_for_every_role(users: dict[str, Any]) -> None:

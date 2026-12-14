@@ -26,6 +26,7 @@ from audit.services import record_event
 from branches.models import Location, LocationKind
 from config.errors import ApiError, flatten
 from inventory import services
+from inventory.category_services import LOCKED_KEYS, ensure_locked_attributes
 from inventory.models import (
     Attribute,
     AttributeDataType,
@@ -51,12 +52,12 @@ ITEM_COLUMNS = ["category"]
 REQUIRED_COLUMNS = ["opening_quantity", "unit_cost"]
 OPTIONAL_COLUMNS = ["sku", "min_price", "max_price", "reorder_level", "bin_label"]
 # B14.10: no hard-coded item columns. Any other column is the internal key of an attribute of the row's
-# category (a brand is one, B14.3). The old `name` (made by the system, B13.21), `brand` (an attribute
-# now) and `selling_price` (min_price and max_price) columns are dropped and refused with a hint.
+# category. `name` and `brand` are the built-in locked attributes of every category again (B18.1, CR18), so
+# they are columns like any attribute key and are needed for a new item. The old `selling_price` column
+# (min_price and max_price now) is dropped and refused with a hint.
 BASE_COLUMNS = ITEM_COLUMNS + REQUIRED_COLUMNS + OPTIONAL_COLUMNS
+LOCKED_COLUMNS = list(LOCKED_KEYS)
 LEGACY_HINTS = {
-    "brand": "brand is an attribute of the category now: add it to the category, then use its key",
-    "name": "name is made from the category and its attributes",
     "selling_price": "selling_price is now min_price and max_price",
 }
 MAX_LENGTH = {"sku": 40, "bin_label": 40}
@@ -77,7 +78,16 @@ class RowPlan:
     unit_cost: Decimal
 
 
-def _parse(upload: UploadedFile) -> list[tuple[int, dict[str, str]]]:
+def _parse(upload: UploadedFile, lenient: bool = False) -> list[tuple[int, dict[str, str]]]:
+    """Strict (the one-step import): unknown or missing columns refuse the file."""
+    return _parse_file(upload, lenient)[0]
+
+
+def _parse_file(
+    upload: UploadedFile, lenient: bool = False
+) -> tuple[list[tuple[int, dict[str, str]]], list[str]]:
+    """Rows and the ignored columns. `lenient` (the review, CR10): unknown columns are dropped and listed,
+    and a missing category or required column becomes an empty cell in every row, so it can be fixed."""
     if upload.size is not None and upload.size > MAX_BYTES:
         raise ApiError(413, "file_too_large", "The file is larger than 2 MB.", "file")
     try:
@@ -91,11 +101,15 @@ def _parse(upload: UploadedFile) -> list[tuple[int, dict[str, str]]]:
     repeated = sorted({h for h in header if header.count(h) > 1})
     if repeated:
         raise ApiError(400, "validation_error", f"Repeated columns: {', '.join(repeated)}.", "file")
-    attribute_keys = set(Attribute.objects.values_list("internal_key", flat=True))
+    attribute_keys = set(Attribute.objects.values_list("internal_key", flat=True)) | set(LOCKED_KEYS)
     unknown = [h for h in header if h not in BASE_COLUMNS and h not in attribute_keys]
     legacy = [LEGACY_HINTS[h] for h in unknown if h in LEGACY_HINTS]
     missing = [h for h in REQUIRED_COLUMNS if h not in header]
-    if unknown or missing:
+    ignored = [f"{h} ({LEGACY_HINTS[h]})" if h in LEGACY_HINTS else h for h in unknown]
+    fill: list[str] = []
+    if lenient:
+        fill = [c for c in ITEM_COLUMNS + REQUIRED_COLUMNS + LOCKED_COLUMNS if c not in header]
+    elif unknown or missing:
         problem = (
             (f"Unknown columns: {', '.join(unknown)}. " if unknown else "")
             + (f"({'; '.join(legacy)}.) " if legacy else "")
@@ -109,15 +123,21 @@ def _parse(upload: UploadedFile) -> list[tuple[int, dict[str, str]]]:
             if len(rows) >= MAX_ROWS:
                 raise ApiError(400, "validation_error", f"At most {MAX_ROWS} rows per file.", "file")
             if any((v or "").strip() for v in row.values() if isinstance(v, str)):
-                cells = {k: (v or "").strip() for k, v in row.items() if isinstance(v, str)}
+                cells = {
+                    k: (v or "").strip()
+                    for k, v in row.items()
+                    if isinstance(v, str) and not (lenient and k in unknown)
+                }
                 if row.get(EXTRA):
                     cells[EXTRA] = "1"
+                if lenient:
+                    cells.update(dict.fromkeys(fill, ""))
                 rows.append((number, cells))
     except csv.Error:
         raise ApiError(400, "validation_error", "The file is not a valid CSV.", "file") from None
     if not rows:
         raise ApiError(400, "validation_error", "The file has no data rows.", "file")
-    return rows
+    return rows, ignored
 
 
 def _whole(value: str, field: str) -> int:
@@ -176,6 +196,7 @@ def _lookup(row: dict[str, str]) -> dict[str, Any]:
     category = Category.objects.filter(name__iexact=row["category"]).first()
     if category is None:
         raise ApiError(400, "validation_error", "Unknown category.", "category")
+    ensure_locked_attributes(category)  # B18.1: a category made before CR18 gets Name and Brand on first use
     attributes = _attribute_values(category, row)
     data: dict[str, Any] = {
         "category_id": category.pk,
@@ -325,7 +346,9 @@ def import_items(
         if errors or dry_run:
             transaction.set_rollback(True)
         else:
-            reference = _commit(request, actor, role, location, plans, len(rows), upload, operation_id)
+            reference = _commit(
+                request, actor, role, location, plans, len(rows), upload.name or "", operation_id
+            )
     return {
         "dry_run": dry_run,
         "committed": reference is not None,
@@ -346,13 +369,13 @@ def _commit(
     location: Location,
     plans: list[RowPlan],
     row_count: int,
-    upload: UploadedFile,
+    file_name: str,
     operation_id: uuid.UUID,
 ) -> str:
     batch = ImportBatch.objects.create(
         reference=_next_reference(),
         location=location,
-        file_name=(upload.name or "")[:255],
+        file_name=file_name[:255],
         row_count=row_count,
         imported_by=actor,
         operation_id=operation_id,

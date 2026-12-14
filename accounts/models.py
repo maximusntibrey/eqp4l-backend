@@ -21,7 +21,9 @@ class UserManager(BaseUserManager["User"]):
 
 
 class User(AbstractBaseUser):
-    login_id = models.CharField(max_length=20, unique=True)  # SA-0001 / USR-0001, immutable (DB trigger)
+    login_id = models.CharField(
+        max_length=20, unique=True
+    )  # SA-/WA-/BA-/USR-0001 by role (CR13), changed only by migration 0007 (trigger bypass)
     full_name = models.CharField(max_length=150)
     status = models.CharField(
         max_length=20, choices=UserStatus.choices, default=UserStatus.PENDING_ACTIVATION
@@ -47,7 +49,8 @@ class User(AbstractBaseUser):
         constraints = [
             choice_check("status", UserStatus, "users_status_valid"),
             models.CheckConstraint(
-                condition=models.Q(login_id__regex=r"^(SA|USR)-[0-9]{4,}$"), name="users_login_id_format"
+                condition=models.Q(login_id__regex=r"^(SA|WA|BA|USR)-[0-9]{4,}$"),
+                name="users_login_id_format",
             ),
         ]
 
@@ -61,7 +64,10 @@ class User(AbstractBaseUser):
 
 
 class LoginIdSequence(models.Model):
-    """One row per prefix (SA, USR). last_number only ever increases, so IDs are never reused."""
+    """One row per prefix (SA, WA, BA, USR; IMP and SKU count other things).
+
+    last_number only ever increases, so IDs are never reused.
+    """
 
     prefix = models.CharField(max_length=3, primary_key=True)
     last_number = models.IntegerField(default=0)
@@ -70,6 +76,17 @@ class LoginIdSequence(models.Model):
         constraints = [
             models.CheckConstraint(condition=models.Q(last_number__gte=0), name="login_seq_non_negative")
         ]
+
+
+class RetiredLoginId(AppendOnlyModel):
+    """CR13 (B17.4): a login ID a person held before the WA-/BA- rename. Append-only and unique: a retired
+    ID is never issued again and still resolves to its person for old receipts and audit rows.
+    """
+
+    login_id = models.CharField(max_length=20, unique=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="retired_ids")
+    replaced_by = models.CharField(max_length=20)  # the ID the person holds from `retired_at`
+    retired_at = models.DateTimeField(auto_now_add=True)
 
 
 class LoginEvent(models.TextChoices):

@@ -42,7 +42,7 @@ ENDPOINTS: list[tuple[str, str, Any, set[str], int]] = [
     ("POST", "/api/v1/users/{fs}/reset-password/", None, {SA}, 200),  # row 5
     ("POST", "/api/v1/users/{fs}/status/", {"status": "suspended"}, {SA}, 200),  # row 4
     ("GET", "/api/v1/users/{fs}/permissions/", None, {SA}, 200),  # row 8
-    ("PUT", "/api/v1/users/{fs}/permissions/", {"permissions": ["manage_prices"]}, {SA}, 200),  # row 8
+    ("PUT", "/api/v1/users/{fs}/permissions/", {"permissions": ["discount"]}, {SA}, 200),  # row 8
     ("GET", "/api/v1/dashboard/", None, ADMINS, 200),  # row 40
 ]
 
@@ -131,7 +131,13 @@ def test_cross_branch_rules_ba_never_reach_another_branchs_users_or_scope(
 
 # ---- the generated schema against the published contract (implemented paths) --------------------
 
-B3_PREFIXES = ("/api/v1/working-branch/", "/api/v1/branches/", "/api/v1/users/", "/api/v1/dashboard/")
+B3_PREFIXES = (
+    "/api/v1/working-branch/",
+    "/api/v1/branches/",
+    "/api/v1/locations/",
+    "/api/v1/users/",
+    "/api/v1/dashboard/",
+)
 METHODS = {"get", "post", "put", "patch", "delete"}
 
 
@@ -174,7 +180,7 @@ def test_generated_schema_matches_the_contract_for_every_b3_operation(tmp_path: 
     generated = yaml.safe_load(out.read_text(encoding="utf-8"))
     contract = yaml.safe_load(CONTRACT.read_text(encoding="utf-8"))
     gen_ops, ref_ops = operations(generated), operations(contract)
-    assert set(gen_ops) == set(ref_ops) and len(ref_ops) == 17  # nothing missing, nothing extra
+    assert set(gen_ops) == set(ref_ops) and len(ref_ops) == 24  # nothing missing, nothing extra
     for key, ref in ref_ops.items():
         gen = gen_ops[key]
         assert gen["operationId"] == ref["operationId"], key
