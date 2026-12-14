@@ -12,6 +12,7 @@ from typing import Any, cast
 from django.db import transaction
 from django.db.models import QuerySet
 from django.http import HttpRequest
+from django.utils import timezone
 
 from accounts.me import working_branch
 from accounts.models import User
@@ -147,6 +148,8 @@ def record_sale(request: HttpRequest, actor: User, data: dict[str, Any], operati
             staff=actor,
             payment_method=method,
             total=total,
+            consent_text=customer_data["consent_text"],
+            consent_at=timezone.now() if customer_data["consent_text"] else None,
             operation_id=operation_id,
         )
         sale.reference = f"SAL-{sale.pk:06d}"

@@ -39,6 +39,10 @@ class Sale(models.Model):
     customer = models.ForeignKey(
         "customers.Customer", null=True, blank=True, on_delete=models.PROTECT, related_name="sales"
     )
+    # B15.5 (Ghana DPA 2012): the consent wording shown at this sale and when it was taken, kept with the sale
+    # (the customer row keeps the first wording only). The wording is policy text, not personal data.
+    consent_text = models.TextField(blank=True, default="")
+    consent_at = models.DateTimeField(null=True, blank=True)
     operation_id = models.UUIDField(unique=True, default=uuid.uuid4)
 
     class Meta:
@@ -125,4 +129,61 @@ class Receipt(AppendOnlyModel):
             choice_check("kind", ReceiptKind, "receipts_kind_valid"),
             models.UniqueConstraint(fields=["kind", "sequence"], name="receipts_unique_sequence_per_kind"),
             models.UniqueConstraint(fields=["sale", "kind"], name="receipts_one_per_sale_and_kind"),
+        ]
+
+
+class PublicMiss(models.Model):
+    """Failed public-link lookups per client address and time window (B15.2, FIX-4). A shared, atomic counter
+    in the database, so every worker and every restart counts the same misses."""
+
+    key = models.CharField(max_length=64)  # the client address
+    bucket = models.BigIntegerField()  # the window number: unix seconds // window length
+    count = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["key", "bucket"], name="public_miss_unique_key_bucket")
+        ]
+
+
+class ShareChannel(models.TextChoices):
+    LINK = "link"
+    EMAIL = "email"
+
+
+class EmailStatus(models.TextChoices):
+    NONE = ""
+    SENT = "sent"
+    FAILED = "failed"
+    NOT_CONFIGURED = "not_configured"
+
+
+class ReceiptShare(models.Model):
+    """B15.2 (CR5b): a secure link to one receipt. Only the SHA-256 of the 128-bit token is stored, so a
+    copy of
+    the database cannot open a receipt. The link stops working at `expires_at` or once revoked. Holds no
+    e-mail address (the address is used once to send and never kept)."""
+
+    receipt = models.ForeignKey(Receipt, on_delete=models.PROTECT, related_name="shares")
+    token_hash = models.CharField(max_length=64, unique=True)
+    channel = models.CharField(max_length=10, choices=ShareChannel.choices)
+    email_status = models.CharField(max_length=20, choices=EmailStatus.choices, blank=True, default="")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    created_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField()
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revoked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="+"
+    )
+    view_count = models.PositiveIntegerField(default=0)
+    last_viewed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            choice_check("channel", ShareChannel, "receipt_shares_channel_valid"),
+            choice_check("email_status", EmailStatus, "receipt_shares_email_status_valid"),
+            models.CheckConstraint(
+                condition=models.Q(expires_at__gt=models.F("created_at")),
+                name="receipt_shares_expiry_after_create",
+            ),
         ]

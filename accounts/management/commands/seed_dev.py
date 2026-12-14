@@ -20,6 +20,7 @@ from django.db import transaction
 from accounts.models import User, UserStatus
 from accounts.services import create_user
 from branches.models import Location, LocationKind
+from inventory.category_services import ensure_locked_attributes
 from inventory.models import (
     Attribute,
     Category,
@@ -48,8 +49,9 @@ DEV_USERS = [
     ("BA", "Dev Branch Admin", c.BRANCH_ADMIN, "ACC"),
     ("FS", "Dev Front Staff", c.FRONT_STAFF, None),
     ("CW", "Dev Central Warehouse", c.CENTRAL_WAREHOUSE, None),  # optional: skipped without its password
+    ("WSA", "Dev Website Admin", c.WEBSITE_ADMIN, None),  # optional (CR17)
 ]
-OPTIONAL_KEYS = {"CW"}
+OPTIONAL_KEYS = {"CW", "WSA"}
 # Sample categories (with attributes) and items live in a data file next to this command: a fresh
 # system has no categories (CR1, B12.2), and the dev seed makes its own.
 SEED_DATA = json.loads((Path(__file__).parent / "dev_seed_data.json").read_text(encoding="utf-8"))
@@ -115,6 +117,14 @@ class Command(BaseCommand):
                 user.must_change_password = False
                 user.one_time_password_issued_at = None
                 user.save()
+            elif not user.check_password(passwords[key]) or user.status != UserStatus.ACTIVE:
+                # A database seeded earlier (other .env, a changed or suspended dev login) is brought back in
+                # line with the current .env, so the documented dev logins work. DEBUG only (see handle).
+                user.set_password(passwords[key])
+                user.status = UserStatus.ACTIVE
+                user.must_change_password = False
+                user.one_time_password_issued_at = None
+                user.save()
             users[key] = user
         return users
 
@@ -124,6 +134,7 @@ class Command(BaseCommand):
             category, _ = Category.objects.get_or_create(
                 internal_key=spec["internal_key"], defaults={"name": spec["name"], "display_order": order}
             )
+            ensure_locked_attributes(category)  # B18.1: Name and Brand come with every category
             for position, attr in enumerate(spec["attributes"], start=1):
                 Attribute.objects.get_or_create(
                     category=category,
@@ -150,7 +161,10 @@ class Command(BaseCommand):
                 defaults={
                     "name": row["name"],
                     "category": categories[row["category"]],
-                    "dynamic_attributes": {"brand": row["brand"]},  # an ordinary attribute (B14.3)
+                    "dynamic_attributes": {
+                        "name": row["name"],
+                        "brand": row["brand"],
+                    },  # locked attributes (B18.1)
                     "status": ItemStatus.ACTIVE,
                 },
             )

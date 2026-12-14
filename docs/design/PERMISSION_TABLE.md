@@ -8,7 +8,7 @@ Legend: Y = allowed. N = not allowed. SA = Super Admin, WA = Warehouse Admin, BA
 
 ## A. Final matrix (CR2)
 
-Rows are labelled M1 to M26 so they do not clash with the numbered rows of section B, which the published contract (0.9.0) still references in its `x-permission` text. When contract 0.10.0 is published (B14.2) its operations point to the M rows and section B is retired. The CW column is the default for the Super-Admin-level role over all warehouses (D10); it is not a CR2 column and awaits confirmation (see "Questions for the owner" below). The Code column is the action code in `/auth/me/` `permissions`; a scope word in a cell (all, own branch) is applied by the endpoint in its query, not by a second action.
+Rows are labelled M1 to M28 so they do not clash with the numbered rows of section B, which the published contract (0.9.0) still references in its `x-permission` text. When contract 0.10.0 is published (B14.2) its operations point to the M rows and section B is retired. The CW column is the default for the Super-Admin-level role over all warehouses (D10); it is not a CR2 column and awaits confirmation (see "Questions for the owner" below). The Code column is the action code in `/auth/me/` `permissions`; a scope word in a cell (all, own branch) is applied by the endpoint in its query, not by a second action.
 
 | # | Action | SA | WA | BA | FS | CW | Code | Status |
 |---|---|---|---|---|---|---|---|---|
@@ -38,6 +38,8 @@ Rows are labelled M1 to M26 so they do not clash with the numbered rows of secti
 | M24 | Select a branch after login | optional context only | N | N | Y | N | `working_branch.select` | Encoded |
 | M25 | View customers and their sales history | all | all | customers with a sale at the own branch | customers with a sale at the own working branch | N | `customers.view` | Encoded (B13.18). Endpoints B14.18, B14.19. Out-of-scope customer is 404 |
 | M26 | Edit a customer's name and email | Y | Y | N | N | N | `customers.edit` | Encoded (B13.18). The phone number is the identity and is never edited. Owner default 2026-12-01 |
+| M27 | File a branch stock adjustment (damage, loss, found, count) or a reversal of one, for approval | Y | N | own branch | own working branch | N | `adjustments.request` | Encoded (B16.1). Changes no stock until approved. **Proposed, owner to confirm (OQ-78): who may request** |
+| M28 | Approve or reject a branch adjustment or reversal request (reason required to reject) | Y (own request flagged in audit) | N | own branch only, never their own request | N | N | `adjustments.approve` | Encoded (B16.1). Approval posts the adjustment through the stock service; M23 applies. Out-of-scope request is 404 |
 
 Notification rule (B12.10): every role reads and marks read its own notifications (`notifications.view`); a notification never grants a permission.
 
@@ -289,3 +291,34 @@ OQ-4 to OQ-19 were approved by the owner on 2026-11-23 and are folded into the c
 OQ-20 (brand management by SA and WA, 5 MB JPEG/PNG/WebP image, Discontinued final, dashboard fields as in the contract) and OQ-21 (only SA or a Manage prices holder sends `selling_price`; activation needs no price; sale blocked until a price exists) were approved by the owner on 2026-11-23 (contract v0.1.1). Contract v0.1.1 also limits `GET /working-branch/` to FS and SA (row 10) and serves cost only through SA/WA operations (row 14).
 
 Still **OPEN**: OQ-22 (when an account is `pending_activation`).
+
+## C. Online store (CR17, BST1.1)
+
+New role **Website Admin** (`website_admin`, WSA): `shop.*` actions and its own notifications only. No stock, cost, price, user, transfer, POS or audit action and no location, so every inventory operation answers it 403. Super Admin holds every `shop.*` action. Branch Admin and Front Staff hold only `shop.orders.fulfil`, for their own branch (working branch for Front Staff). Warehouse Admin and `central_warehouse` hold none. Source: docs/STOREFRONT_PLAN.md sections 5.1 and 7. The role assignment rules are the same as for other roles: only a Super Admin creates a Website Admin, with no location and no per-person permission. Status: **Encoded** (BST1.1); the endpoints behind the actions are later CR17 rows. Defaults for the owner to confirm: see OQ-BST1-1.
+
+| # | Action | SA | WSA | BA | FS | WA | CW | Code |
+|---|---|---|---|---|---|---|---|---|
+| S1 | Store content: banners, pages, collections | Y | Y | N | N | N | N | `shop.content.manage` |
+| S2 | Publish items online, online item fields | Y | Y | N | N | N | N | `shop.catalogue.publish` |
+| S3 | View online orders, all branches | Y | Y | N | N | N | N | `shop.orders.view` |
+| S4 | Cancel and refund online orders | Y | Y | N | N | N | N | `shop.orders.manage` |
+| S5 | Fulfil pickup orders (code, ready, collected, refuse) | Y | N | own branch | own working branch | N | N | `shop.orders.fulfil` |
+| S6 | Online reports | Y | Y | N | N | N | N | `shop.reports.view` |
+| S7 | Store settings (global and per branch, BST1.3) | Y | Y | N | N | N | N | `shop.settings.manage` |
+
+
+## D. Services module (CR16, BSV1.1)
+
+Source: docs/SERVICES_MODULE_PLAN.md section 6. The module is hidden behind `SERVICES_ENABLED` (default off): while it is off every services operation except the settings read answers 404. Branch rules: Branch Admin and Front Staff act in their own branch only (Front Staff the working branch); Super Admin and Warehouse Admin in every branch; a record in another branch is 404. `central_warehouse` and Website Admin hold none. Status: **Encoded** from BSV1.1; later steps (quotes, payments, parts, vendors, cost serializers, BSV1.4 to BSV1.7 and Release B) add their own rows here. Questions for the owner: see tasks.md OQ-BSV1-1 to OQ-BSV1-5.
+
+| # | Action | SA | WA | BA | FS | CW | WSA | Code |
+|---|---|---|---|---|---|---|---|---|
+| V1 | Read customers, service types, jobs, settings | Y | Y | own branch | own working branch | N | N | `services.view` |
+| V2 | Create customers and jobs; edit a job; move a job through its states (which transitions each role may take is in the state machine, plan section 4) | Y | Y | own branch | own working branch | N | N | `services.manage` |
+| V3 | Assign or change the provider (technician or vendor) of a job | Y | Y | own branch | N | N | N | `services.assign` |
+| V4 | Create and edit service types | Y | Y | N | N | N | N | `services.catalog.manage` |
+| V5 | Change Services settings (tolerance, tax, deposit, verbal threshold, abandoned days) | Y | N | N | N | N | N | `services.settings.manage` |
+| V6 | Read a job's audit trail (its events, quotes and part postings; metadata only) | Y | Y | own branch | N | N | N | `services.view` and `activity.view` |
+| V7 | See a job's parts cost, vendor fees and margin (`cost` on the job, `unit_cost` and `line_cost` on a part); the job cost lines (`other_costs`) are SA and WA only | Y | Y | own branch (no `other_costs`) | N | N | N | role-gated serializers, no separate action (decision 11, plan 3.8) |
+| V8 | Write quote revisions, issue them, record or decline the customer's approval; issue and return parts from stock to a job | Y | Y | own branch | own working branch | N | N | `services.manage` |
+| V9 | Write off the rest of an issued part (reason required) | Y | Y | own branch | N | N | N | `services.manage` plus the admin roles of the state machine |

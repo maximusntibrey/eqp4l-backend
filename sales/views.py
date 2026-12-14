@@ -30,6 +30,7 @@ from roles.permissions import action_permissions
 from roles.services import active_role
 from sales import services
 from sales.models import Receipt, ReceiptKind, Sale, SaleCancellation, SaleLine, SaleStatus
+from sales.receipts import with_staff_name
 
 ERROR = OpenApiResponse(ErrorSerializer)
 IDEMPOTENCY = OpenApiParameter("Idempotency-Key", OpenApiTypes.UUID, OpenApiParameter.HEADER, required=True)
@@ -138,6 +139,7 @@ class SaleSerializer(serializers.ModelSerializer[Sale]):
     customer = SaleCustomerSerializer(allow_null=True)
     location = BranchSerializer()
     staff = serializers.CharField(source="staff.login_id")
+    staff_name = serializers.CharField(source="staff.full_name")
     payment_method = serializers.CharField(source="payment_method.code")
     status = serializers.ChoiceField(choices=SaleStatus.choices)
     total = serializers.SerializerMethodField()
@@ -153,6 +155,7 @@ class SaleSerializer(serializers.ModelSerializer[Sale]):
             "reference",
             "location",
             "staff",
+            "staff_name",
             "status",
             "payment_method",
             "customer",
@@ -349,7 +352,9 @@ class ReceiptPdfView(APIView):
             target_ref=receipt.number,
             after={"sale_reference": receipt.sale.reference, "kind": receipt.kind},
         )
-        return file_response(receipt_pdf(receipt.snapshot, receipt.number), "pdf", f"{receipt.number}.pdf")
+        return file_response(
+            receipt_pdf(with_staff_name(receipt.snapshot), receipt.number), "pdf", f"{receipt.number}.pdf"
+        )
 
 
 class SaleCancelView(APIView):

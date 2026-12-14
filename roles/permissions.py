@@ -60,6 +60,24 @@ ACTIONS = [
     "notifications.view",  # B12.10: read and mark read one's own notifications (every role)
     "customers.view",  # M25 (B13.18): SA, WA all customers; BA, FS only customers of the own branch's sales
     "customers.edit",  # M26 (B13.18): SA, WA
+    "adjustments.request",  # M27 (B16.1): file a branch stock adjustment or reversal (SA, BA own branch, FS)
+    "adjustments.approve",  # M28 (B16.1): decide one (SA; BA own branch, never their own request)
+    # CR17 (BST1.1, PERMISSION_TABLE section C): the online store. Super Admin and Website Admin hold all but
+    # `shop.orders.fulfil`, which is the branch pickup action of Branch Admin and Front Staff (own branch).
+    "shop.content.manage",  # banners, pages, collections (store CMS)
+    "shop.catalogue.publish",  # publish-online flag and online item fields
+    "shop.orders.view",  # online orders, all branches
+    "shop.orders.manage",  # cancel and refund online orders
+    "shop.orders.fulfil",  # enter or scan an order code, mark ready, collected, refuse: own branch only
+    "shop.reports.view",  # online sales, abandoned orders, refunds
+    "shop.settings.manage",  # pickup per branch, hours, reservation windows, contacts
+    # CR16 (BSV1.1, PERMISSION_TABLE section D): the Services module. Branch rules: Branch Admin and Front
+    # Staff act in their own branch only; Super Admin and Warehouse Admin in every branch.
+    "services.view",  # read customers, service types, jobs
+    "services.manage",  # create customers and jobs, edit a job, move it through its states
+    "services.assign",  # assign or change the provider (technician or vendor) of a job
+    "services.catalog.manage",  # create and edit service types (SA, WA)
+    "services.settings.manage",  # tolerance, tax, deposit, verbal threshold, abandoned days (SA)
 ]
 
 _EVERYONE = {
@@ -99,6 +117,10 @@ ROLE_ACTIONS: dict[str, frozenset[str]] = {
             "price_requests.view",
             "customers.view",
             "customers.edit",
+            "services.view",
+            "services.manage",
+            "services.assign",
+            "services.catalog.manage",
         }
     ),
     # The warehouse side of WA across every warehouse (owner 2026-11-30 D10, signed 2026-12-01 OQ-52; see
@@ -135,7 +157,25 @@ ROLE_ACTIONS: dict[str, frozenset[str]] = {
             "price_requests.submit",
             "price_requests.view",
             "customers.view",  # M25: customers of the own branch's sales only
+            "adjustments.request",  # M27: own branch
+            "adjustments.approve",  # M28: own branch, not their own request
+            "shop.orders.fulfil",  # CR17: the own branch's pickup orders only (can_act_in)
+            "services.view",  # CR16: own branch's jobs only
+            "services.manage",
+            "services.assign",
         }  # own branch (OQ-5)
+    ),
+    # CR17: shop.* only, plus its own notifications. No stock, cost, user, transfer, POS action or location.
+    c.WEBSITE_ADMIN: frozenset(
+        {
+            "notifications.view",
+            "shop.content.manage",
+            "shop.catalogue.publish",
+            "shop.orders.view",
+            "shop.orders.manage",
+            "shop.reports.view",
+            "shop.settings.manage",
+        }
     ),
     # M6: Front Staff have no warehouse or dispatch reads. M11: they cannot approve receipts.
     c.FRONT_STAFF: frozenset(
@@ -146,6 +186,10 @@ ROLE_ACTIONS: dict[str, frozenset[str]] = {
             "sales.record",
             "receipts.download",
             "customers.view",
+            "adjustments.request",  # M27: the working branch (OQ-78)
+            "shop.orders.fulfil",  # CR17: the working branch's pickup orders only (can_act_in)
+            "services.view",  # CR16: the working branch's jobs only
+            "services.manage",
         }
     ),
 }

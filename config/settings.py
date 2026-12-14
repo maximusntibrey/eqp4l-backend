@@ -49,6 +49,9 @@ INSTALLED_APPS = [
     "notifications",
     "customers",
     "reports",
+    "services",
+    "shop",
+    "shop_accounts",
 ]
 
 AUTH_USER_MODEL = "accounts.User"
@@ -160,9 +163,12 @@ if not DEBUG or env.bool("SECURE_PROXY_SSL_HEADER_ENABLED", default=False):  # b
 CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS", default=[])
 CORS_EXPOSE_HEADERS = ["Retry-After"]
 # Every POST, PUT and PATCH sends Idempotency-Key; without it the browser preflight fails cross-site.
-CORS_ALLOW_HEADERS = (*default_headers, "idempotency-key")
+CORS_ALLOW_HEADERS = (*default_headers, "idempotency-key", "x-guest-cart")
 CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
+
+# BSV1.1 (CR16): the Services module is hidden (404) until this is switched on. Default off.
+SERVICES_ENABLED = env.bool("SERVICES_ENABLED", default=False)
 
 # B14.9 (CR7): branch stock comes from warehouse assignments. A CSV opening balance AT A BRANCH has no
 # warehouse source, so new ones are refused (400 on `location_id`) unless this is switched on for a
@@ -178,8 +184,33 @@ THROTTLE_RATES = {
     "auth": env("THROTTLE_AUTH", default="20/min"),
     "writes": env("THROTTLE_WRITES", default="240/min"),
     "public": env("THROTTLE_PUBLIC", default="60/min"),
+    # BST1.2: a request with a valid X-Api-Key (the storefront server) is counted per key at this rate
+    "public_key": env("THROTTLE_PUBLIC_KEY", default="600/min"),
     "reads": env("THROTTLE_READS", default="60/min"),
+    "public_miss": env(
+        "THROTTLE_PUBLIC_MISS", default="10/min"
+    ),  # unknown/expired/revoked share tokens (B15.2)
+    # BST2.1: the customer sign-in (request a code, verify it), counted per client address
+    "shop_auth": env("THROTTLE_SHOP_AUTH", default="30/hour"),
+    # BST2.1/BST2.2: a signed-in customer's own endpoints, per customer
+    "shop_account": env("THROTTLE_SHOP_ACCOUNT", default="120/min"),
+    # BST2.2: creating guest carts, per client address
+    "shop_guest_cart": env("THROTTLE_SHOP_GUEST_CART", default="20/hour"),
 }
+
+# BST2.1 (CR17): customer accounts. Phone number plus an SMS code; no password. The SMS goes through an
+# adapter
+# (`shop_accounts.sms`): `fake` (default, nothing leaves the machine, codes are kept in a test outbox) or
+# `hubtel` (needs the owner's Hubtel keys: a gate, not wired yet). Values are the build defaults of OQ-BST2-1.
+SHOP_SMS_BACKEND = env.str("SHOP_SMS_BACKEND", default="fake")
+SHOP_CODE_TTL_SECONDS = env.int("SHOP_CODE_TTL_SECONDS", default=600)  # a code lives 10 minutes
+SHOP_CODE_MAX_ATTEMPTS = env.int("SHOP_CODE_MAX_ATTEMPTS", default=5)  # wrong guesses per code
+SHOP_CODE_RESEND_SECONDS = env.int("SHOP_CODE_RESEND_SECONDS", default=60)  # gap between two sends to a phone
+SHOP_CODES_PER_HOUR = env.int("SHOP_CODES_PER_HOUR", default=5)  # sends per phone per hour
+SHOP_LOCKOUT_AFTER = env.int("SHOP_LOCKOUT_AFTER", default=5)  # wrong codes in a row, then a lockout
+SHOP_LOCKOUT_MINUTES = env.int("SHOP_LOCKOUT_MINUTES", default=15)
+SHOP_SESSION_DAYS = env.int("SHOP_SESSION_DAYS", default=30)
+SHOP_UNVERIFIED_PURGE_DAYS = env.int("SHOP_UNVERIFIED_PURGE_DAYS", default=30)
 
 REST_FRAMEWORK = {
     "NUM_PROXIES": NUM_PROXIES,
@@ -202,7 +233,7 @@ REST_FRAMEWORK = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "Payless4Laptops Inventory API",
     "DESCRIPTION": "Inventory & warehouse system. The OpenAPI contract is the frontend's only link.",
-    "VERSION": "0.11.0",
+    "VERSION": "1.19.1",
     "SERVE_INCLUDE_SCHEMA": False,
     "ENUM_NAME_OVERRIDES": {
         "BranchTypeEnum": "branches.models.LocationKind",
@@ -214,9 +245,19 @@ SPECTACULAR_SETTINGS = {
         "ItemStatusEnum": "inventory.models.ItemStatus",
         "ItemStatusTargetEnum": "inventory.serializers.STATUS_TARGETS",
         "MovementTypeEnum": "stock_ledger.models.MovementType",
+        "AdjustmentReasonEnum": "warehouse.models.AdjustmentReason",
+        "AdjustmentCreateReasonEnum": "warehouse.views.CREATE_REASONS",
         "SaleStatusEnum": "sales.models.SaleStatus",
         "AttributeDataTypeEnum": "inventory.models.AttributeDataType",
         "UserStatusTargetEnum": "accounts.user_views.STATUS_TARGETS",
+        "PriceRequestStatusEnum": "inventory.models.PriceRequestStatus",
+        "ShareStatusEnum": "sales.share_views.SHARE_STATUS_CHOICES",
+        "PriceWindowStatusEnum": "inventory.price_views.WINDOW_STATUS_CHOICES",
+        "ServiceJobStatusEnum": "services.api_serializers.JOB_STATUS",
+        "ServiceTimelineKindEnum": "services.models.TimelineKind",
+        "CmsKindEnum": "shop.cms_views.KINDS",
+        "CmsStatusEnum": "shop.models.CmsStatus",
+        "ServicePaymentKindEnum": "services.models.PaymentKind",
     },
 }
 
@@ -234,6 +275,45 @@ DEV_SEED_PASSWORDS = {
     "BA": env.str("DEV_BRANCH_ADMIN_PASSWORD", default=""),
     "FS": env.str("DEV_FRONT_STAFF_PASSWORD", default=""),
     "CW": env.str("DEV_CENTRAL_WAREHOUSE_PASSWORD", default=""),  # optional
+    "WSA": env.str("DEV_WEBSITE_ADMIN_PASSWORD", default=""),  # optional (CR17)
+}
+
+# Customer data retention (B15.5, D17): days after the last sale before personal details are erased.
+# Placeholder
+# (about seven years) pending the owner and legal confirmation.
+CUSTOMER_RETENTION_DAYS = env.int("CUSTOMER_RETENTION_DAYS", default=2555)
+
+# Receipt e-mail (B15.2, O3.14). No provider is chosen yet (OQ-56): with EMAIL_HOST unset the share still
+# works
+# as a link and the e-mail channel reports `not_configured`; nothing is ever printed to the logs outside DEBUG
+# (a link is a secret). Provider and sending domain are an owner decision.
+EMAIL_HOST = env.str("EMAIL_HOST", default="")
+EMAIL_PORT = env.int("EMAIL_PORT", default=587)
+EMAIL_HOST_USER = env.str("EMAIL_HOST_USER", default="")
+EMAIL_HOST_PASSWORD = env.str("EMAIL_HOST_PASSWORD", default="")
+EMAIL_USE_TLS = env.bool("EMAIL_USE_TLS", default=True)
+EMAIL_TIMEOUT = 10
+DEFAULT_FROM_EMAIL = env.str("DEFAULT_FROM_EMAIL", default="receipts@localhost")
+EMAIL_BACKEND = env.str(
+    "EMAIL_BACKEND",
+    default="django.core.mail.backends.smtp.EmailBackend"
+    if EMAIL_HOST
+    else "django.core.mail.backends.console.EmailBackend",
+)
+EMAIL_CONFIGURED = bool(EMAIL_HOST) or DEBUG
+# Where the customer opens a shared receipt (the frontend public page); empty = the API path is returned.
+RECEIPT_LINK_BASE = env.str("RECEIPT_LINK_BASE", default="")
+RECEIPT_SHARE_DEFAULT_HOURS = 72
+RECEIPT_SHARE_MAX_HOURS = 24 * 30
+
+# What error monitoring may collect (X15.1): no user details, no local variables, no cookies, no request
+# bodies
+# (a body can hold a customer's name and phone). Kept as a constant so a test can prove the setting.
+SENTRY_DATA_COLLECTION = {
+    "user_info": False,
+    "stack_frame_variables": False,
+    "cookies": {"mode": "off"},
+    "http_bodies": [],
 }
 
 # Error monitoring is on only when a DSN is configured.
@@ -246,10 +326,8 @@ if SENTRY_DSN:
         environment=env.str("SENTRY_ENVIRONMENT", default="local"),
         # sentry-sdk 3.x dropped include_local_variables/send_default_pii (init raises "Unknown option"); the
         # data_collection option replaces them. Locals may hold passwords or one-time passwords.
-        data_collection={
-            "user_info": False,
-            "stack_frame_variables": False,
-            "cookies": {"mode": "off"},
-            "http_bodies": [],
-        },
+        data_collection=SENTRY_DATA_COLLECTION,  # type: ignore[arg-type]
     )
+
+# B17.1: an in-transit assignment or transfer older than this many hours triggers one reminder.
+DISPATCH_OVERDUE_HOURS = env.int("DISPATCH_OVERDUE_HOURS", default=48)

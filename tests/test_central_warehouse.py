@@ -147,7 +147,11 @@ def test_wa_sees_other_warehouses_as_name_kind_and_quantity_only(
     users: dict[str, Any], locations: dict[str, Any], item: Item, world: dict[str, Any]
 ) -> None:
     rows = call(client_as(users["wa"]), "GET", f"/api/v1/items/{item.pk}/branch-availability/").json()
-    assert all(set(r) == {"branch_id", "branch_name", "kind", "quantity", "max_price"} for r in rows)
+    assert all(
+        set(r)
+        == {"branch_id", "branch_name", "location_id", "location_name", "kind", "quantity", "max_price"}
+        for r in rows
+    )
     by_id = {r["branch_id"]: r for r in rows}
     assert locations["wh"].pk not in by_id  # their own warehouse is in /stock/, not in the lookup
     other = by_id[locations["wh2"].pk]

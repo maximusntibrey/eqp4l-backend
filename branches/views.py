@@ -4,7 +4,7 @@ from typing import Any, cast
 
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, extend_schema_view
 from rest_framework import generics, serializers
 from rest_framework.permissions import BasePermission
 from rest_framework.request import Request
@@ -12,10 +12,10 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.models import User
-from accounts.permissions import IsActiveAccount, PasswordChangeNotRequired
 from accounts.serializers import BranchSerializer, ErrorSerializer
 from branches import services
 from branches.models import Location, LocationKind
+from config.errors import ApiError
 from config.idempotency import idempotent
 from roles.permissions import action_permissions
 
@@ -30,15 +30,32 @@ class BranchWriteSerializer(serializers.Serializer[object]):
     code = serializers.CharField(max_length=20, required=False)
     name = serializers.CharField(max_length=100, required=False)
     branch_type = serializers.ChoiceField(choices=LocationKind.choices, required=False)
+    location_type = serializers.ChoiceField(  # B17.6 (CR15): same value as `branch_type`
+        choices=LocationKind.choices, required=False
+    )
 
 
 class BranchCreateSerializer(BranchWriteSerializer):
-    branch_type = serializers.ChoiceField(choices=LocationKind.choices)  # required on create (MW.1)
+    """The type is required on create (MW.1): `branch_type` or its alias `location_type` (checked below)."""
+
+
+def _type_alias(data: dict[str, Any]) -> dict[str, Any]:
+    """B17.6: `location_type` is an alias of `branch_type` (the services know the latter); both must agree."""
+    body = dict(data)
+    new = body.pop("location_type", None)
+    if new is not None:
+        if body.get("branch_type", new) != new:
+            raise ApiError(
+                400, "validation_error", "`branch_type` and `location_type` disagree.", "location_type"
+            )
+        body["branch_type"] = new
+    return body
 
 
 class BranchQuerySerializer(serializers.Serializer[object]):
     kind = serializers.ChoiceField(choices=LocationKind.choices, required=False)
     branch_type = serializers.ChoiceField(choices=LocationKind.choices, required=False)  # alias of `kind`
+    location_type = serializers.ChoiceField(choices=LocationKind.choices, required=False)  # alias of `kind`
     is_active = serializers.BooleanField(required=False, allow_null=True, default=None)  # None: no filter
     branch = serializers.IntegerField(required=False, min_value=1)
 
@@ -47,13 +64,18 @@ def _manage() -> list[BasePermission]:
     return [p() for p in action_permissions("branches.manage")]
 
 
+def _view() -> list[BasePermission]:
+    return [p() for p in action_permissions("branches.view")]
+
+
 class BranchListCreateView(generics.GenericAPIView[Location]):
     filter_backends = ()
 
     def get_permissions(self) -> list[BasePermission]:
-        # Reading is open to every logged-in user (row 12); creating is Super Admin only (row 11).
+        # Reading is open to every inventory role (row 12, `branches.view`; not Website Admin, CR17);
+        # creating is Super Admin only (row 11).
         if self.request.method == "GET":
-            return [IsActiveAccount(), PasswordChangeNotRequired()]
+            return _view()
         return _manage()
 
     @extend_schema(
@@ -71,8 +93,9 @@ class BranchListCreateView(generics.GenericAPIView[Location]):
             qs = qs.filter(pk=only)
         if "kind" in query.validated_data:
             qs = qs.filter(kind=query.validated_data["kind"])
-        if "branch_type" in query.validated_data:
-            qs = qs.filter(kind=query.validated_data["branch_type"])
+        for alias in ("branch_type", "location_type"):
+            if alias in query.validated_data:
+                qs = qs.filter(kind=query.validated_data[alias])
         page = self.paginate_queryset(qs.order_by("id"))
         return self.get_paginated_response(BranchSerializer(page, many=True).data)
 
@@ -88,7 +111,9 @@ class BranchListCreateView(generics.GenericAPIView[Location]):
         data.is_valid(raise_exception=True)
 
         def work() -> tuple[int, dict[str, Any]]:
-            branch = services.create_branch(request._request, cast(User, request.user), data.validated_data)
+            branch = services.create_branch(
+                request._request, cast(User, request.user), _type_alias(data.validated_data)
+            )
             return 201, dict(BranchSerializer(branch).data)
 
         return idempotent(request, work)
@@ -97,7 +122,7 @@ class BranchListCreateView(generics.GenericAPIView[Location]):
 class BranchDetailView(APIView):
     def get_permissions(self) -> list[BasePermission]:
         if self.request.method == "GET":
-            return [IsActiveAccount(), PasswordChangeNotRequired()]
+            return _view()
         return _manage()
 
     @extend_schema(
@@ -122,7 +147,7 @@ class BranchDetailView(APIView):
 
         def work() -> tuple[int, dict[str, Any]]:
             branch = services.update_branch(
-                request._request, cast(User, request.user), id, data.validated_data
+                request._request, cast(User, request.user), id, _type_alias(data.validated_data)
             )
             return 200, dict(BranchSerializer(branch).data)
 
@@ -169,3 +194,32 @@ class BranchActivateView(_BranchActiveView):
     )
     def post(self, request: Request, id: int) -> Response:
         return super().post(request, id)
+
+
+# ---- /locations/ (B17.6, CR15): the same views under the new name; /branches/ stays for now ----
+
+
+@extend_schema_view(
+    get=extend_schema(operation_id="locationsList", tags=["locations"]),
+    post=extend_schema(operation_id="locationsCreate", tags=["locations"]),
+)
+class LocationListCreateView(BranchListCreateView):
+    pass
+
+
+@extend_schema_view(
+    get=extend_schema(operation_id="locationsRead", tags=["locations"]),
+    patch=extend_schema(operation_id="locationsUpdate", tags=["locations"]),
+)
+class LocationDetailView(BranchDetailView):
+    pass
+
+
+@extend_schema_view(post=extend_schema(operation_id="locationsDeactivate", tags=["locations"]))
+class LocationDeactivateView(BranchDeactivateView):
+    pass
+
+
+@extend_schema_view(post=extend_schema(operation_id="locationsActivate", tags=["locations"]))
+class LocationActivateView(BranchActivateView):
+    pass

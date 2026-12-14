@@ -16,11 +16,20 @@ Python 3.12, Django 5.2 LTS, PostgreSQL 18 (same major as production). Everythin
 3. Open <http://localhost:8000/health/>. Expected: `{"status":"ok","database":"ok"}`.
 
 4. The browser frontend (<http://localhost:5173> or <http://127.0.0.1:5173>) is already allowed: `.env.example` sets `CORS_ALLOWED_ORIGINS` and `CSRF_TRUSTED_ORIGINS` for both, and the CORS preflight allows `Idempotency-Key`. If you changed `.env` after the first start, run `docker compose up -d` again so the container re-reads it.
-5. Dev logins (passwords are the `DEV_*` values in `.env`): `SA-0001` Super Admin, `USR-0001` Warehouse Admin, `USR-0002` Branch Admin, `USR-0003` Front Staff, `USR-0004` Central Warehouse (read-only; needs `DEV_CENTRAL_WAREHOUSE_PASSWORD`, added to `.env.example`; copy that line into an older `.env`).
+5. Dev logins (passwords are the `DEV_*` values in `.env`): `SA-0001` Super Admin, `WA-0001` Warehouse Admin, `BA-0001` Branch Admin, `USR-0001` Front Staff, `USR-0002` Central Warehouse (an older local database is renamed by migration accounts 0007: its dev Warehouse and Branch Admins become `WA-0001` and `BA-0001`) Front Staff and Central Warehouse IDs follow the order the seed made the users in, so an older database may show other numbers: the seed prints each login ID. Running the seed again (`docker compose exec web python manage.py seed_dev`) puts every dev login back on its current `.env` password and activates it, so a login refused after you changed `.env` is fixed by one seed run (carry-over fix, Day 19; before it, only the first run set the passwords). (read-only; needs `DEV_CENTRAL_WAREHOUSE_PASSWORD`, added to `.env.example`; copy that line into an older `.env`).
 6. Prove the whole API from the command line (Python 3 only, no packages): `python scripts/api-smoke.py --login SA-0001 --password <DEV_SA_0001_PASSWORD>`. See `docs/RUNBOOK.md` "API smoke test".
 
 Other tasks: `.\scripts\dev.ps1 check` (the full check command), `test`, `shell`, `logs`, `down`, `reset-db` (asks before deleting local data).
 Without PowerShell: `docker compose up -d --build`, `docker compose run --rm web bash scripts/check.sh`, `docker compose down`.
+
+## Secret scanning and dependency updates (O4.1, O4.2)
+
+- Install the pre-commit hooks once per clone (needs Python 3 on the host): `.\scripts\dev.ps1 hooks`, or `pip install pre-commit==4.7.0` then `pre-commit install`. Hooks: ruff, ruff-format, gitleaks v8.30.1 (`.gitleaks.toml`) and `scripts/secret-check.sh`. A staged secret aborts the commit.
+- Scan on demand without installing anything (Docker only): `docker run --rm -v "${PWD}:/repo:ro" zricethezav/gitleaks:v8.30.1 git /repo --no-banner --redact -c /repo/.gitleaks.toml`
+- CI runs the same scan over the full history (job `secrets` in `.github/workflows/ci.yml`).
+- GitHub push protection (owner setting, not code): Settings > Code security > Secret protection > enable "Secret scanning" and "Push protection". Or: `gh api -X PATCH repos/<owner>/eqp4l-backend -f 'security_and_analysis[secret_scanning][status]=enabled' -f 'security_and_analysis[secret_scanning_push_protection][status]=enabled'`.
+- Dependabot (`.github/dependabot.yml`) opens weekly PRs (Monday) against `develop` for pip, Dockerfile and compose images, and GitHub Actions. Base images are pinned by digest; Dependabot bumps tag and digest together.
+- PostgreSQL is 18 everywhere: `docker-compose.yml` and the CI service use the same digest-pinned `postgres:18`; production runs 18.7.
 
 ## The one check command
 

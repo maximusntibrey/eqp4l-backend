@@ -216,6 +216,8 @@ def test_there_is_no_second_notification_mechanism() -> None:
         rel = path.relative_to(ROOT).as_posix()
         if rel.startswith((".venv", "tests/", "notifications/")) or "/migrations/" in rel:
             continue
+        if rel == "sales/sharing.py":  # B15.2: e-mail of a receipt link to a CUSTOMER, not a notification
+            continue
         text = path.read_text(encoding="utf-8")
         if re.search(r"class \w*Notif\w*\(", text) or re.search(r"\bsend_mail\(|\bEmailMessage\(", text):
             offenders.append(rel)

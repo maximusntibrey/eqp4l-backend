@@ -16,7 +16,17 @@ from tests.api import call, client_as
 
 pytestmark = pytest.mark.django_db
 URL = "/api/v1/branches/"
-LOCATION_KEYS = {"id", "kind", "branch_type", "code", "name", "is_active", "created_at", "updated_at"}
+LOCATION_KEYS = {
+    "id",
+    "kind",
+    "branch_type",
+    "location_type",
+    "code",
+    "name",
+    "is_active",
+    "created_at",
+    "updated_at",
+}
 
 
 def test_everyone_lists_active_locations_in_the_standard_envelope(

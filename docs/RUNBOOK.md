@@ -52,6 +52,14 @@ Local compose, CI and the rehearsal use `postgres:18` (production is 18.7). The 
 4. Restore: `docker compose exec -T db pg_restore -U eqp4l -d eqp4l --no-owner --clean --if-exists < backups/pg16-local.dump`, then `docker compose up -d`.
 5. Verify (`/health/`, log in, row counts). Only after that may the owner delete the old volume (`docker volume rm <project>_pgdata`). Nothing here requires `docker compose down -v`; never run it before the dump is verified. If you do not need the old data, `docker compose up` simply starts an empty seeded PG18 database.
 
+## Day 15 backend pieces (built; hosting steps still open)
+
+- Overdue reminders (B17.1): `python manage.py send_overdue_reminders`. An in-transit assignment or transfer older than `DISPATCH_OVERDUE_HOURS` (default 48) sends one in-app reminder to the receiving admins and the sending admins; reruns send nothing twice. Run it once or twice a day on the same cron service (hosting step needs the owner's go-ahead).
+- Store accounts purge (BST2.1, BST2.2): `python manage.py purge_unverified_shop_accounts` (optional `--days N`, `--dry-run`). Deletes store customer accounts whose phone number was never verified within 30 days and guest carts untouched for 30 days. Run it once a day on the same cron service (hosting step needs the owner's go-ahead). Store sign-in SMS goes through `SHOP_SMS_BACKEND`: `fake` keeps codes in memory only, so real customers cannot receive a code until the owner supplies Hubtel keys and the Hubtel adapter is wired (a gate).
+- Scheduled reports: `python manage.py run_scheduled_reports` (optional `--now <ISO time>`). It makes yesterday's daily report, last week's (Monday to Sunday) and last month's, for every active branch and for all branches, as PDF, CSV and XLSX, stored once in `reports_generatedreport` (append-only, SHA-256 checked on download). It catches up missed runs (7 days, 4 weeks, 3 months), refuses to overlap (PostgreSQL advisory lock) and a rerun creates nothing twice. A failure writes `reports_reportrunlog`, raises an in-app alert to the Super Admins and exits non-zero. The Railway cron service that calls it (once a day at 00:30 Africa/Accra) is the O3.11 hosting step and needs the owner's go-ahead.
+- Customer data: `customer_retention [--days N] [--dry-run]` (monthly), `customer_export CUS-000012`, `customer_erase CUS-000012 --reason "..."`; policy in `docs/DATA_PROTECTION.md`. `CUSTOMER_RETENTION_DAYS` defaults to 2555 (placeholder).
+- Receipt e-mail: set `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS`, `DEFAULT_FROM_EMAIL`. Without `EMAIL_HOST` the e-mail channel answers `not_configured` and the secure link still works. `RECEIPT_LINK_BASE` is the public page of the frontend (links become `<base>/r/<token>`). `THROTTLE_PUBLIC_MISS` (default `10/min`) limits failed link lookups per address.
+
 ## Scheduler (planned, O3.11)
 
 Scheduled reports (daily, weekly, monthly) run from a Railway cron service that calls a Django management command; there is no broker (D15). The time zone Africa/Accra is set explicitly. Runs are logged, protected by an overlap lock, idempotent (a rerun creates no duplicate report) and catch up a missed run. Check the run log and the heartbeat alert when reports are missing.
@@ -107,10 +115,27 @@ Restore is only to a throwaway database. Use `scripts/restore-test.sh` from Bash
 
 ```
 python scripts/api-smoke.py --login SA-0001 --password "<password>"
-python scripts/api-smoke.py --base https://staging.example --origin https://frontend.example --login USR-0001 --password "<password>"
+python scripts/api-smoke.py --base https://staging.example --origin https://frontend.example --login WA-0001 --password "<password>"
 ```
 
 Options: `--base` (default `http://localhost:8000`), `--origin` (default `http://localhost:5173`), `--login`, `--password` (or `API_SMOKE_PASSWORD`). The writes are real rows: run it against a local or staging stack, never production. `tests/test_api_matrix.py` is the pytest twin: every operation in `openapi.yaml` for every role, the Idempotency-Key rules, the CORS preflight of every write path and every GET response checked against its published schema.
+
+## Staging smoke automation (O4.7)
+
+`.github/workflows/staging-smoke.yml` runs `scripts/api-smoke.py` against staging. Triggers: `workflow_dispatch`, and `deployment_status`. Railway's GitHub app creates a GitHub Deployment per deploy (environment `EQuanz-Inventory / staging`, creator `railway-app[bot]`) and posts `in_progress` then `success` or `failure`; the job runs only on `success`, for a deployment created by `railway-app[bot]`, in exactly the environment `EQuanz-Inventory / staging`. Production deploys never match. The job waits up to 5 minutes for `/health/` to report `"database":"ok"`, then runs the smoke; any failure fails the workflow. It refuses a URL that is not https or that equals the optional repository variable `PRODUCTION_API_URL`.
+
+Set in the repo (Settings, Secrets and variables, Actions). Owner action; the workflow fails with a clear message until all four exist:
+
+| Name | Kind | Value |
+|---|---|---|
+| `STAGING_API_URL` | variable | staging backend base URL, https (the Railway staging domain of eqp4l-backend) |
+| `STAGING_FRONTEND_ORIGIN` | variable | staging frontend origin (used as the `Origin` header and CORS check) |
+| `STAGING_SMOKE_LOGIN` | variable | login id of a dedicated staging test user, for example `WA-0001`, with no forced password change pending |
+| `STAGING_SMOKE_PASSWORD` | secret | that user's password |
+
+Configured 2026-12-11 (owner go-ahead): the staging smoke user is `USR-0001` (Front Staff, active, no forced password change, created through the app's `create_user` service with audit rows; staging only). Its password is only in the `STAGING_SMOKE_PASSWORD` secret. Staging had no branches at that date, so the Front Staff smoke covers read paths and the 403 checks, not branch write cycles. First green runs: 48829418612 (push) and 48829514605 (workflow_dispatch). The workflow also triggers on a push that changes its own file, which registers it so `workflow_dispatch` works from a branch.
+
+The smoke creates and deactivates real rows (draft item, user, branch, receipt, dispatch, sale), so use staging only. `scripts/staging-smoke.ps1` stays the local Docker staging check (localhost only).
 
 ## Proxy count and rate limits
 
@@ -119,3 +144,23 @@ Options: `--base` (default `http://localhost:8000`), `--origin` (default `http:/
 ## Monitoring
 
 Set `SENTRY_DSN` and `SENTRY_ENVIRONMENT` for a monitored environment. `/health/` must remain accessible and must check both application and database.
+
+## Concurrency load tests (O4.5)
+
+`tests/load_harness.py` and `tests/test_o4_5_load.py`: sales, assignments (dispatches) and goods receipts run at once through the whole request stack (in-process Django test client, one logged-in client and one database connection per worker), then the whole database is reconciled (no negative bucket, reserved within on_hand, every balance equal to its ledger rows). Small by default (150 SKUs, 12 workers, part of the normal check). Staging volume, defined as 3,000 SKUs at the warehouse and two branches (9,000 balance rows):
+
+    docker compose exec -e LOAD_TEST=1 -e LOAD_ITEMS=3000 -e LOAD_WORKERS=24 -e LOAD_HOT_STOCK=50 web pytest tests/test_o4_5_load.py -q --no-cov -s
+
+Result 2026-12-11 (local Docker, PostgreSQL 18, 24 workers, 50 units of a contended SKU, 4x oversubscribed): all passed, no 5xx, every scarce unit went to exactly one caller, a doubly received assignment credited once, 9,003 balance rows reconciled to the ledger.
+
+| Scenario | Requests | req/s | p50 | p95 | max | Statuses |
+|---|---|---|---|---|---|---|
+| Sales, scarce SKU | 200 | 13.9 | 1510 ms | 2569 ms | 3506 ms | 201x50, 409x150 |
+| Sales, opposite line order (no deadlock) | 200 | 10.3 | 2182 ms | 2718 ms | 3664 ms | 201x200 |
+| Sales, spread over the catalogue | 400 | 11.7 | 369 ms | 7587 ms | 22347 ms | 201x400 |
+| Assignments, scarce SKU | 200 | 16.4 | 1357 ms | 2213 ms | 2831 ms | 201x50, 409x150 |
+| Assignments, double receive | 50 | 16.7 | 1177 ms | 2165 ms | 2303 ms | 200x25, 409x25 |
+| Receipts, one SKU | 100 | 13.6 | 209 ms | 5280 ms | 6745 ms | 201x100 |
+| Mixed (all three) | 600 | 13.6 | 995 ms | 3865 ms | 11012 ms | 201x300, 409x300 |
+
+An earlier run without `ANALYZE` after seeding gave similar figures (mixed 14.0 req/s, p95 3832 ms). Latency is dominated by 24 Python threads sharing one process (GIL) and by the gap-free receipt-number lock; the long tail of "spread over the catalogue" (max 22 s) is queueing on those, not a failure. These are local figures, not Railway staging (OQ-O4-5).

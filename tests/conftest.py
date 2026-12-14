@@ -19,7 +19,18 @@ APPEND_ONLY_TABLES = [
     "inventory_importbatch",
     "warehouse_stockadjustment",
     "warehouse_stockadjustmentline",
+    "warehouse_adjustmentrequest",
+    "warehouse_adjustmentrequestline",
+    "warehouse_adjustmentdecision",
     "sales_receipt",
+    "reports_generatedreport",
+    "services_servicepayment",
+    "services_vendorpayment",
+    "services_vendorpaymentallocation",
+    "services_serviceinvoice",
+    "services_servicetimelineentry",
+    "shop_cmsrevision",
+    "accounts_retiredloginid",
     "accounts_loginidsequence",  # not append-only, but TRUNCATE-guarded too
 ]
 
@@ -37,13 +48,21 @@ def _flush_may_truncate_append_only_tables() -> Iterator[None]:
 
     def sql_flush(self: Any, style: Any, tables: Any, **kwargs: Any) -> list[str]:
         statements = original(self, style, tables, **kwargs)
-        off = [f"ALTER TABLE {t} DISABLE TRIGGER USER;" for t in APPEND_ONLY_TABLES]
-        on = [f"ALTER TABLE {t} ENABLE TRIGGER USER;" for t in APPEND_ONLY_TABLES]
+        # IF EXISTS: a migration test may have rolled the schema back to a state without the newer tables
+        off = [f"ALTER TABLE IF EXISTS {t} DISABLE TRIGGER USER;" for t in APPEND_ONLY_TABLES]
+        on = [f"ALTER TABLE IF EXISTS {t} ENABLE TRIGGER USER;" for t in APPEND_ONLY_TABLES]
         return off + list(statements) + on
 
     DatabaseOperations.sql_flush = sql_flush  # type: ignore[method-assign]
     yield
     DatabaseOperations.sql_flush = original  # type: ignore[method-assign]
+
+
+@pytest.fixture(autouse=True)
+def _services_module_on(settings: Any) -> None:
+    """Services (BSV1.1) is off by default in real life; tests run it ON and the flag tests turn it off.
+    Without this every services endpoint would answer 404."""
+    settings.SERVICES_ENABLED = True
 
 
 @pytest.fixture(autouse=True)
@@ -125,7 +144,9 @@ def _no_throttling_unless_a_test_asks(settings: Any) -> Iterator[None]:
     from django.core.cache import cache
 
     cache.clear()
-    settings.THROTTLE_RATES = dict.fromkeys(("auth", "writes", "public", "reads"), "100000/min")
+    settings.THROTTLE_RATES = dict.fromkeys(
+        ("auth", "writes", "public", "reads", "public_miss"), "100000/min"
+    )
     settings.NUM_PROXIES = 0
     yield
     cache.clear()

@@ -51,6 +51,15 @@ def derive_one_time_password(request: Request) -> str:
     return base64.urlsafe_b64encode(digest[:9]).decode()
 
 
+def derive_token(request: Request, purpose: str) -> str:
+    """A 128-bit URL-safe secret derived from the key, so a replay shows the same value without it being
+    stored
+    (the database keeps only its hash). HMAC of (purpose, user, URL, key) under SECRET_KEY."""
+    message = f"{purpose}:{request.user.pk}:{request.path}:{request_key(request)}".encode()
+    digest = hmac.new(settings.SECRET_KEY.encode(), message, hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest[:16]).decode().rstrip("=")
+
+
 def _json_default(value: Any) -> str:
     """Uploaded files count by content, not by name, so the same key with another image is a conflict."""
     if isinstance(value, UploadedFile):

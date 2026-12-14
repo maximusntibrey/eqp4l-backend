@@ -41,8 +41,23 @@ def normalise_login_id(raw: str) -> str:
     return raw.strip().upper()[:64]
 
 
+ID_PREFIXES = ("SA", "WA", "BA", "USR")
+
+
+def login_prefix(role_codes: list[str]) -> str:
+    """The ID prefix a set of roles earns (CR13): SA for Super Admin, WA for Warehouse Admin, BA for Branch
+    Admin, USR for everyone else (Front Staff, Central Warehouse). The most senior role decides."""
+    if c.SUPER_ADMIN in role_codes:
+        return "SA"
+    if c.WAREHOUSE_ADMIN in role_codes:
+        return "WA"
+    if c.BRANCH_ADMIN in role_codes:
+        return "BA"
+    return "USR"
+
+
 def next_login_id(prefix: str) -> str:
-    """Issue the next ID for `prefix` ("SA" or "USR") under a row lock. The counter only increases."""
+    """Issue the next ID for `prefix` ("SA", "WA", "BA" or "USR") under a row lock. Counters only increase."""
     with transaction.atomic():
         seq = LoginIdSequence.objects.select_for_update().get(prefix=prefix)
         seq.last_number += 1
@@ -85,7 +100,8 @@ def create_user(
     """Create an account with a generated login ID and a one-time password (returned, never stored plain).
 
     Rule: only users.manage (Super Admin) may create; `actor=None` is the internal bootstrap path (seed).
-    The ID is SA-#### when the account holds the Super Admin role, otherwise USR-####. Status starts as
+    The ID follows the role (CR13): SA-#### Super Admin, WA-#### Warehouse Admin, BA-#### Branch Admin,
+    otherwise USR-####. Status starts as
     pending_activation with must_change_password set (OQ-22). The caller writes the audit event.
     """
     if actor is not None:
@@ -98,7 +114,7 @@ def create_user(
     one_time = one_time_password or generate_one_time_password()
     with transaction.atomic():
         user = User(
-            login_id=next_login_id("SA" if c.SUPER_ADMIN in codes else "USR"),
+            login_id=next_login_id(login_prefix(codes)),
             full_name=name,
             status=UserStatus.PENDING_ACTIVATION,
             must_change_password=True,

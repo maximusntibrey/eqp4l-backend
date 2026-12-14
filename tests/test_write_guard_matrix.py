@@ -84,7 +84,13 @@ def call(client: APIClient, method: str, built: tuple[str, Any, str], *, token: 
 
 
 def test_the_matrix_covers_every_write_in_the_contract() -> None:
-    in_contract = {(m.upper(), p) for p, item in SPEC["paths"].items() for m in item if m in WRITE}
+    in_contract = {
+        (m.upper(), p)
+        for p, item in SPEC["paths"].items()
+        if not p.startswith("/api/v1/shop/")  # customer operations: tests/test_bst2_shop_matrix.py
+        for m in item
+        if m in WRITE
+    }
     assert in_contract == {op for op, _ in SESSION_WRITES} | {LOGIN}
     assert in_contract >= NO_KEY  # the exceptions are real operations
 
@@ -96,8 +102,9 @@ def test_every_write_is_refused_without_the_csrf_token_and_changes_nothing(
     allowed, build = spec
     role = sorted(allowed)[0]
     client, _token = enforcing_client(role, w)
+    request = build(w, role)  # a builder may set up records (and their audit rows) first
     audit, ledger = AuditEvent.objects.count(), StockMovement.objects.count()
-    response = call(client, op[0], build(w, role), token=None, key=True)
+    response = call(client, op[0], request, token=None, key=True)
     assert response.status_code == 403, (op, response.status_code, response.content)
     assert (AuditEvent.objects.count(), StockMovement.objects.count()) == (audit, ledger)
 

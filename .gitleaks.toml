@@ -1,0 +1,14 @@
+# gitleaks config (O4.1). Extends the built-in rules; allowlists only known test fixtures.
+title = "eqp4l-backend gitleaks"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Throwaway passwords in test fixtures (not real credentials)"
+targetRules = ["generic-api-key"]
+paths = ['''^tests/''']
+
+[[allowlists]]
+description = "Placeholders and local-only dev passwords"
+paths = ['''^\.env\.example$''', '''^env\.staging\.example$''']

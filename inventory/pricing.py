@@ -16,18 +16,21 @@ the public API, as each is built). Do not read `ItemPrice` or `BranchPrice` for 
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from django.db import transaction
 from django.db.models import Q
 from django.http import HttpRequest
+from django.utils import timezone
 
 from accounts.models import User
 from audit.services import record_event
 from branches.models import Location, LocationKind
 from config.errors import ApiError
-from inventory.models import BranchPrice, Item, ItemPrice
+from inventory.models import BranchPrice, Item, ItemPrice, PriceWindow
 from notifications.services import notify_safe
 from roles import constants as c
 from roles.permissions import require_action
@@ -41,7 +44,7 @@ REASON_MAX = 200
 class PriceRange:
     min_price: Decimal | None  # None until SA or WA enter it (B13.17): the item cannot be sold meanwhile
     max_price: Decimal  # the list price
-    source: Literal["branch", "base"]
+    source: Literal["promotion", "branch", "base"]
 
 
 def money(value: Decimal) -> str:
@@ -69,11 +72,27 @@ def validate_range(low: Decimal | None, high: Decimal | None) -> tuple[Decimal, 
 # ---- the effective-price function ------------------------------------------------------------------------
 
 
-def effective_ranges(item_ids: Iterable[int], location_id: int | None) -> dict[int, PriceRange]:
-    """Effective range per item at a location: its branch override, else the base range.
+ACCRA = ZoneInfo("Africa/Accra")
+MAX_WINDOW_DAYS = 366
 
-    Items with neither are left out. `location_id` None (or a warehouse, which has no overrides) gives the
-    base range. Two queries however many items.
+
+def accra_today() -> date:
+    return timezone.now().astimezone(ACCRA).date()
+
+
+def effective_ranges(
+    item_ids: Iterable[int],
+    location_id: int | None,
+    on: date | None = None,
+    *,
+    include_promotions: bool = True,
+) -> dict[int, PriceRange]:
+    """Effective range per item at a location on a day (default today, Africa/Accra).
+
+    Order of precedence (B15.8): a running promotion for that branch, a running promotion for every branch,
+    the branch's override, the base range. Items with none of them are left out. `location_id` None (or a
+    warehouse, which has no overrides) gives the base range, or an all-branches promotion. Three queries
+    however many items.
     """
     ids = set(item_ids)
     if not ids:
@@ -88,11 +107,33 @@ def effective_ranges(item_ids: Iterable[int], location_id: int | None) -> dict[i
         overrides = BranchPrice.objects.filter(item_id__in=ids, location_id=location_id)
         for item_id, low, high in overrides.values_list("item_id", "min_price", "max_price"):
             found[item_id] = PriceRange(low, high, "branch")
+    if not include_promotions:  # the standing range: override, else base (price requests work on this)
+        return found
+    day = on or accra_today()
+    running = PriceWindow.objects.filter(
+        item_id__in=ids, starts_on__lte=day, ends_on__gte=day, cancelled_at__isnull=True
+    ).filter(
+        Q(location__isnull=True) | Q(location_id=location_id)
+        if location_id is not None
+        else Q(location__isnull=True)
+    )
+    chosen: dict[int, PriceWindow] = {}
+    for window in running.order_by("id"):
+        held = chosen.get(window.item_id)
+        if held is None or (held.location_id is None and window.location_id is not None):
+            chosen[window.item_id] = window  # a branch promotion beats an all-branches one
+    for item_id, window in chosen.items():
+        found[item_id] = PriceRange(window.min_price, window.max_price, "promotion")
     return found
 
 
 def effective_range(item_id: int, location_id: int | None) -> PriceRange | None:
     return effective_ranges([item_id], location_id).get(item_id)
+
+
+def standing_range(item_id: int, location_id: int | None) -> PriceRange | None:
+    """The branch override, else the base range: what the branch is priced at when no promotion runs."""
+    return effective_ranges([item_id], location_id, include_promotions=False).get(item_id)
 
 
 # ---- the base range ---------------------------------------------------------------------------------------
@@ -350,4 +391,129 @@ def set_base_minimums(
 def list_overrides(item_id: int) -> list[BranchPrice]:
     return list(
         BranchPrice.objects.filter(item_id=item_id).select_related("location").order_by("location__name")
+    )
+
+
+# ---- effective-dated promotions (B15.8) --------------------------------------------------------------------
+
+
+def _window_dict(row: PriceWindow) -> dict[str, Any]:
+    return {
+        "min_price": money(row.min_price),
+        "max_price": money(row.max_price),
+        "starts_on": row.starts_on.isoformat(),
+        "ends_on": row.ends_on.isoformat(),
+        "branch_id": row.location_id,
+    }
+
+
+def create_window(
+    request: HttpRequest | None,
+    actor: User,
+    item_id: int,
+    *,
+    branch_id: int | None,
+    min_price: Decimal,
+    max_price: Decimal,
+    starts_on: date,
+    ends_on: date,
+    reason: str,
+) -> PriceWindow:
+    """Add a dated promotion for one branch or every branch (SA, WA: `prices.manage`).
+
+    It must start today or later (Africa/Accra), last at most a year, and not overlap another running or
+    future promotion of the same item and branch scope. The reason is required. Audited; the branch's admins
+    are told (the maximum only)."""
+    require_action(actor, "prices.manage")
+    reason = reason.strip()
+    if not reason:
+        raise ApiError(400, "validation_error", "Say why this price runs for a limited time.", "reason")
+    if len(reason) > REASON_MAX:
+        raise ApiError(400, "validation_error", f"Use at most {REASON_MAX} characters.", "reason")
+    low, high = validate_range(min_price, max_price)
+    if starts_on < accra_today():
+        raise ApiError(400, "validation_error", "The start date cannot be in the past.", "starts_on")
+    if ends_on < starts_on:
+        raise ApiError(400, "validation_error", "The end date cannot be before the start date.", "ends_on")
+    if (ends_on - starts_on) > timedelta(days=MAX_WINDOW_DAYS - 1):
+        raise ApiError(
+            400, "validation_error", f"A promotion lasts at most {MAX_WINDOW_DAYS} days.", "ends_on"
+        )
+    with transaction.atomic():
+        item = _locked_item(item_id)
+        branch: Location | None = None
+        if branch_id is not None:
+            branch = Location.objects.filter(pk=branch_id).first()
+            if branch is None or branch.kind != LocationKind.BRANCH or not branch.is_active:
+                raise ApiError(400, "validation_error", "Choose an active branch.", "branch_id")
+        clash = PriceWindow.objects.filter(
+            item=item,
+            location=branch,
+            cancelled_at__isnull=True,
+            starts_on__lte=ends_on,
+            ends_on__gte=starts_on,
+        ).exists()
+        if clash:
+            raise ApiError(
+                409, "conflict", "Another promotion of this item already covers those dates.", "starts_on"
+            )
+        row = PriceWindow.objects.create(
+            item=item,
+            location=branch,
+            min_price=low,
+            max_price=high,
+            starts_on=starts_on,
+            ends_on=ends_on,
+            reason=reason,
+            created_by=actor,
+        )
+        record_event(
+            "price_window_created",
+            request=request,
+            actor=actor,
+            location=branch,
+            target_type="item",
+            target_ref=item.sku,
+            after={**_window_dict(row), "reason": reason},
+        )
+        if branch is not None:
+            payload = {"item_id": item.pk, "sku": item.sku, "branch_id": branch.pk, "max_price": money(high)}
+            notify_safe("price_window_created", role=c.BRANCH_ADMIN, location=branch, payload=payload)
+    return row
+
+
+def cancel_window(request: HttpRequest | None, actor: User, item_id: int, window_id: int) -> PriceWindow:
+    """Stop a promotion that has not ended: it no longer applies from now on. Cancelling twice is a no-op."""
+    require_action(actor, "prices.manage")
+    with transaction.atomic():
+        item = _locked_item(item_id)
+        row = (
+            PriceWindow.objects.select_for_update(of=("self",))
+            .select_related("location")
+            .filter(pk=window_id, item=item)
+            .first()
+        )
+        if row is None:
+            raise ApiError(404, "not_found", "No such promotion for this item.")
+        if row.cancelled_at is not None:
+            return row
+        if row.ends_on < accra_today():
+            raise ApiError(409, "conflict", "That promotion has already ended.")
+        row.cancelled_at, row.cancelled_by = timezone.now(), actor
+        row.save(update_fields=["cancelled_at", "cancelled_by"])
+        record_event(
+            "price_window_cancelled",
+            request=request,
+            actor=actor,
+            location=row.location,
+            target_type="item",
+            target_ref=item.sku,
+            before=_window_dict(row),
+        )
+    return row
+
+
+def list_windows(item_id: int) -> list[PriceWindow]:
+    return list(
+        PriceWindow.objects.filter(item_id=item_id).select_related("location").order_by("-starts_on", "-id")
     )

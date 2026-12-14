@@ -19,6 +19,9 @@ class Customer(models.Model):
     email = models.EmailField(blank=True)
     consent_text = models.TextField(blank=True)  # the wording the customer agreed to, when one was shown
     consent_at = models.DateTimeField(null=True, blank=True)
+    # B15.5: set when the personal details were erased (retention or a request); the row stays so sales keep
+    # their link, but name, phone, email and consent are gone.
+    erased_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(default=timezone.now)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="+"

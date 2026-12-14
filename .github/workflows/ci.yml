@@ -6,11 +6,22 @@ on:
     branches: ["sprint/**", develop, main]
 
 jobs:
+  secrets:
+    # O4.1: scans the full git history with a pinned, digest-pinned gitleaks image; fails the PR on any finding.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: gitleaks v8.30.1
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" zricethezav/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git /repo --no-banner --redact -c /repo/.gitleaks.toml
   check:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:18
+        image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
         env:
           POSTGRES_DB: eqp4l
           POSTGRES_USER: eqp4l
@@ -36,7 +47,11 @@ jobs:
       - name: Prod image reaches healthy /health/ with DEBUG off
         run: |
           docker build --target prod -t eqp4l-prod .
-          docker run -d --name eqp4l-prod --network host             -e DJANGO_DEBUG=False -e AUTO_MIGRATE=True -e DJANGO_SECRET_KEY="$(python -c 'import secrets;print(secrets.token_urlsafe(60))')"             -e DJANGO_ALLOWED_HOSTS=127.0.0.1,localhost -e DATABASE_URL="$DATABASE_URL" eqp4l-prod
+          docker run -d --name eqp4l-prod --network host \
+            -e DJANGO_DEBUG=False -e AUTO_MIGRATE=True \
+            -e DJANGO_SECRET_KEY="$(python -c 'import secrets;print(secrets.token_urlsafe(60))')" \
+            -e DJANGO_ALLOWED_HOSTS=127.0.0.1,localhost \
+            -e DATABASE_URL="$DATABASE_URL" eqp4l-prod
           for i in $(seq 1 30); do
             curl -fsS http://127.0.0.1:8000/health/ && exit 0
             sleep 2

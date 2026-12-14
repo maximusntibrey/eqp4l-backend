@@ -319,7 +319,7 @@ def test_activity_log_scope_filters_and_no_cost(
     first = all_events["results"][0]
     assert set(first) == {
         "id", "occurred_at", "user_id", "user_login_id", "user_role", "branch_id", "branch_name",
-        "action", "target_type", "target_ref", "is_self_approval",
+        "location_id", "location_name", "action", "target_type", "target_ref", "is_self_approval",
     }  # fmt: skip
     assert "cost" not in str(all_events).lower() and "before" not in str(all_events)
     wa_events = call(wa, "GET", ACTIVITY, {"page_size": 100}).json()["results"]

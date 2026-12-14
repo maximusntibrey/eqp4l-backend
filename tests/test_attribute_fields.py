@@ -222,7 +222,7 @@ def item(client: Any, ctx: dict[str, Any], value: Any) -> Any:
         ITEMS,
         {
             "category_id": ctx["cat"].pk,
-            "dynamic_attributes": {"released": value},
+            "dynamic_attributes": {"name": "N", "brand": "B", "released": value},
         },
     )
 
@@ -262,14 +262,19 @@ def test_bad_dates_are_refused_on_the_attribute_field(
 def test_a_required_date_blocks_activation_until_set(users: dict[str, Any], dated: dict[str, Any]) -> None:
     Attribute.objects.filter(internal_key="released").update(required=True)
     sa = client_as(users["sa"])
-    plain = {"category_id": dated["cat"].pk}
+    plain = {"category_id": dated["cat"].pk, "dynamic_attributes": {"name": "N", "brand": "B"}}
     made = call(sa, "POST", ITEMS, plain)
     Item.objects.filter(pk=made.json()["id"]).update(image="items/x.png")
     status_url = f"{ITEMS}{made.json()['id']}/status/"
     blocked = call(sa, "POST", status_url, {"status": "active"})
     assert blocked.status_code == 400
     assert blocked.json()["errors"][0]["field"] == "dynamic_attributes.released"
-    call(sa, "PATCH", f"{ITEMS}{made.json()['id']}/", {"dynamic_attributes": {"released": "2026-05-05"}})
+    call(
+        sa,
+        "PATCH",
+        f"{ITEMS}{made.json()['id']}/",
+        {"dynamic_attributes": {"name": "N", "brand": "B", "released": "2026-05-05"}},
+    )
     assert call(sa, "POST", status_url, {"status": "active"}).status_code == 200
 
 

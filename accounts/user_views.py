@@ -62,6 +62,15 @@ class UserPermissionsSerializer(serializers.Serializer[object]):
     permissions = serializers.ListField(child=serializers.ChoiceField(choices=PERMISSION_CHOICES))
 
 
+class RoleRuleSerializer(serializers.Serializer[object]):
+    role = serializers.ChoiceField(choices=ROLE_CHOICES)
+    permissions = serializers.ListField(child=serializers.ChoiceField(choices=PERMISSION_CHOICES))
+    location_kind = serializers.ChoiceField(
+        choices=[("branch", "branch"), ("warehouse", "warehouse"), ("none", "none")]
+    )
+    location_required = serializers.BooleanField()
+
+
 class UserQuerySerializer(serializers.Serializer[object]):
     status = serializers.ChoiceField(choices=UserStatus.choices, required=False)
     role = serializers.ChoiceField(choices=ROLE_CHOICES, required=False)
@@ -126,6 +135,29 @@ class UserListCreateView(generics.GenericAPIView[User]):
 
         # The password is never stored with the replay record; it is derived again from the key.
         return idempotent(request, work, secrets=lambda: {"one_time_password": otp})
+
+
+class UserAssignmentRulesView(APIView):
+    """CR14 (B17.5): what each role may be given. The user screens offer only this; the server enforces it."""
+
+    permission_classes = action_permissions("users.manage")
+
+    @extend_schema(
+        operation_id="usersAssignmentRules",
+        tags=["users"],
+        responses={200: RoleRuleSerializer(many=True), 401: ERROR, 403: ERROR},
+    )
+    def get(self, request: Request) -> Response:
+        rows = [
+            {
+                "role": role,
+                "permissions": c.allowed_permissions([role]),
+                "location_kind": c.ROLE_LOCATION_KIND[role],
+                "location_required": c.ROLE_LOCATION_KIND[role] != "none",
+            }
+            for role in c.ROLE_NAMES
+        ]
+        return Response(RoleRuleSerializer(rows, many=True).data)
 
 
 class UserDetailView(APIView):

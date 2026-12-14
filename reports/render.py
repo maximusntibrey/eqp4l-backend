@@ -2,7 +2,8 @@
 
 Pure Python (reportlab for PDF, XlsxWriter for XLSX, the standard library for CSV); no system packages, no
 network, no database. Every renderer reads only what it is given, so a receipt PDF can never show more
-than the frozen snapshot (never the minimum, the cost or a discount); a report shows only what its
+than the frozen snapshot (the one lookup: the seller's name for a receipt frozen before the name was
+stored) (never the minimum, the cost or a discount); a report shows only what its
 engine put in.
 
 Two safety rules apply to every output:
@@ -15,18 +16,23 @@ import csv
 import io
 from datetime import datetime
 from decimal import Decimal
+from functools import lru_cache
 from html import escape as _html_escape
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import xlsxwriter
 from django.conf import settings
+from PIL import Image
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4, A5, landscape
+from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.pdfbase.pdfmetrics import stringWidth
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.pdfgen.canvas import Canvas
+from reportlab.platypus import Image as PlatypusImage
+from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from reports.model import INT, MONEY, TEXT, Report, cell_text
 
@@ -270,58 +276,254 @@ def report_pdf(report: Report) -> bytes:
     return buffer.getvalue()
 
 
+LOGO_PATH = Path(__file__).resolve().parent.parent / "assets" / "logo-stacked.png"
+LOGO_PX = 240  # the source is 4096 px; a small copy keeps every receipt PDF a few KB
+
+
+@lru_cache(maxsize=1)
+def _logo_bytes() -> bytes | None:
+    """The logo scaled down once per process (PNG bytes), or None when the file is missing or unreadable:
+    a receipt must still print without it."""
+    try:
+        with Image.open(LOGO_PATH) as source:
+            small = source.convert("RGBA")
+            small.thumbnail((LOGO_PX, LOGO_PX))
+            out = io.BytesIO()
+            small.save(out, format="PNG", optimize=True)
+            return out.getvalue()
+    except (OSError, ValueError):
+        return None
+
+
+def _logo(size: float) -> Any:
+    data = _logo_bytes()
+    return PlatypusImage(io.BytesIO(data), width=size, height=size) if data else ""
+
+
+class _NumberedCanvas(Canvas):
+    """Draws "Page x of y": the page count is known only once every page has been laid out."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._pages: list[dict[str, Any]] = []
+
+    def showPage(self) -> None:
+        self._pages.append(dict(self.__dict__))
+        self._startPage()
+
+    def save(self) -> None:
+        total = len(self._pages)
+        for state in self._pages:
+            self.__dict__.update(state)
+            self.setFont("Helvetica", 7.5)
+            self.setFillColor(colors.grey)
+            self.drawRightString(A4[0] - 15 * mm, 9 * mm, f"Page {self._pageNumber} of {total}")
+            super().showPage()
+        super().save()
+
+
+def _staff_name(snapshot: dict[str, Any]) -> str:
+    """The seller's name as the snapshot holds it. The renderer never reads the database: callers add the name
+    of a receipt frozen before `staff_name` existed with `sales.receipts.with_staff_name`."""
+    return str(snapshot.get("staff_name") or "").strip()
+
+
 def receipt_pdf(snapshot: dict[str, Any], number: str) -> bytes:
-    """The customer's copy of a receipt or credit note, drawn only from its frozen snapshot."""
+    """The customer's copy of a receipt or credit note (A4), drawn only from its frozen snapshot: never the
+    minimum, the cost or a discount."""
     buffer = io.BytesIO()
     credit = snapshot.get("kind") == "credit_note"
     label = "CREDIT NOTE" if credit else "RECEIPT"
-    doc = _document(buffer, A5, f"{label} {number}")
+    doc = _document(buffer, A4, f"{label} {number}")
     st = _styles()
-    width = doc.pagesize[0] - 28 * mm
-    story: list[Any] = [
-        _para(snapshot.get("shop") or SHOP, st["title"]),
-        _para(f"{label} {number}", st["h2"]),
-    ]
+    width = A4[0] - 30 * mm
+    doc.leftMargin = doc.rightMargin = 15 * mm
+    doc.topMargin, doc.bottomMargin = 14 * mm, 18 * mm
+    big = ParagraphStyle("big", parent=st["body"], fontName="Helvetica-Bold", fontSize=20, leading=24)
+    shop_style = ParagraphStyle("shop", parent=big, textColor=ORANGE)
+    label_style = ParagraphStyle("lbl", parent=big, alignment=2, textColor=ORANGE)
+    plain = ParagraphStyle("pl", parent=st["body"], fontSize=9, leading=12)
+    plain_right = ParagraphStyle("plr", parent=plain, alignment=2)
+    muted = ParagraphStyle("mu", parent=plain, textColor=colors.HexColor("#6B7280"), fontSize=7.5)
+    cell = ParagraphStyle("ce", parent=st["cell"], fontSize=8.5, leading=10.5)
+    cell_right = ParagraphStyle("cr", parent=cell, alignment=2)
+    head = ParagraphStyle("hd", parent=cell, textColor=colors.white, fontName="Helvetica-Bold")
+    head_right = ParagraphStyle("hr", parent=head, alignment=2)
+    detail = ParagraphStyle(
+        "de", parent=cell, fontSize=7.5, leading=9.5, textColor=colors.HexColor("#4B5563")
+    )
+
     branch = snapshot.get("branch") or {}
     customer = snapshot.get("customer")
-    info = [
-        f"Branch: {branch.get('name', '')}",
-        f"Date: {accra_text(snapshot['sold_at'])} (Africa/Accra)",
-        f"Sale: {snapshot.get('sale_reference', '')}",
-        f"Served by: {snapshot.get('staff', '')}",
-        f"Payment: {str(snapshot.get('payment_method', '')).replace('_', ' ')}",
+    staff_id = str(snapshot.get("staff") or "")
+    staff_name = _staff_name(snapshot)
+    served = f"{staff_name} ({staff_id})" if staff_name and staff_id else (staff_name or staff_id or "-")
+    method = str(snapshot.get("payment_method", "")).replace("_", " ").title()
+
+    left = [_para(snapshot.get("shop") or SHOP, shop_style), _para(branch.get("name", ""), plain)]
+    if branch.get("code"):
+        left.append(_para(f"Branch code {branch['code']}", muted))
+    right = [
+        _para(label, label_style),
+        _para(f"No. {number}", plain_right),
+        _para(f"{accra_text(snapshot['sold_at'])} (Africa/Accra)", plain_right),
+        _para(f"Payment: {method}", plain_right),
     ]
-    if credit and snapshot.get("original_receipt"):
-        info.append(f"Reverses receipt: {snapshot['original_receipt']}")
-    if customer:
-        info.append(f"Customer: {customer.get('name', '')}  {customer.get('phone', '')}")
-    story += [_para(line, st["body"]) for line in info]
-    story.append(Spacer(1, 4 * mm))
-    head_style = ParagraphStyle("h", parent=st["cell"], textColor=colors.white, fontName="Helvetica-Bold")
+    header = Table(
+        [[_logo(24 * mm), left, right]], colWidths=[28 * mm, width * 0.42, width - 28 * mm - width * 0.42]
+    )
+    header.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LINEBELOW", (0, 0), (-1, 0), 1.5, ORANGE),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+                ("LEFTPADDING", (0, 0), (0, 0), 0),
+                ("RIGHTPADDING", (-1, 0), (-1, 0), 0),
+            ]
+        )
+    )
+    story: list[Any] = [header, Spacer(1, 4 * mm)]
+
+    if credit:
+        reference = snapshot.get("original_receipt")
+        text = "CREDIT NOTE: this sale was cancelled."
+        if reference:
+            text += f" It reverses receipt {escape(str(reference))}."
+        banner = Table([[Paragraph(f"<b>{text}</b>", plain)]], colWidths=[width])
+        banner.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), TINT),
+                    ("BOX", (0, 0), (-1, -1), 0.75, ORANGE),
+                    ("TOPPADDING", (0, 0), (-1, -1), 5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ]
+            )
+        )
+        story += [banner, Spacer(1, 3 * mm)]
+
+    customer_lines = (
+        [_para(customer.get("name", ""), plain)]
+        + ([_para(customer["phone"], plain)] if customer.get("phone") else [])
+        + ([_para(customer["email"], plain)] if customer.get("email") else [])
+        if customer
+        else [_para("Walk-in customer (no details recorded)", plain)]
+    )
+    people = Table(
+        [
+            [_para("SERVED BY", muted), _para("CUSTOMER", muted), _para("SALE", muted)],
+            [
+                [_para(served, plain)],
+                customer_lines,
+                [_para(snapshot.get("sale_reference", ""), plain)],
+            ],
+        ],
+        colWidths=[width * 0.36, width * 0.40, width * 0.24],
+    )
+    people.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 1),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+            ]
+        )
+    )
+    story += [people, Spacer(1, 5 * mm)]
+
+    cols = [width * f for f in (0.30, 0.16, 0.23, 0.07, 0.12, 0.12)]
     data: list[list[Any]] = [
-        [_para(h, head_style) for h in ("Item", "Qty", "Unit price (GHS)", "Total (GHS)")]
+        [
+            Paragraph(h, hs)
+            for h, hs in (
+                ("Item", head),
+                ("SKU", head),
+                ("Details", head),
+                ("Qty", head_right),
+                ("Unit price (GHS)", head_right),
+                ("Total (GHS)", head_right),
+            )
+        ]
     ]
     for line in snapshot.get("lines", []):
         details = ", ".join(
             f"{a['name']}: {a['value']}{(' ' + a['unit']) if a.get('unit') else ''}"
             for a in line.get("attributes", [])
         )
-        name = Paragraph(
-            f"{escape(str(line['item_name']))}<br/><font size=6 color='grey'>{escape(str(line['sku']))}"
-            f"{' | ' + escape(details) if details else ''}</font>",
-            st["cell"],
-        )
         data.append(
             [
-                name,
-                _para(line["quantity"], st["right"]),
-                _para(line["unit_price"], st["right"]),
-                _para(line["line_total"], st["right"]),
+                _para(line["item_name"], cell),
+                _para(line["sku"], detail),
+                _para(details, detail),
+                _para(line["quantity"], cell_right),
+                _para(line["unit_price"], cell_right),
+                _para(line["line_total"], cell_right),
             ]
         )
-    story.append(_grid(data, [width * 0.46, width * 0.1, width * 0.22, width * 0.22], right=[1, 2, 3]))
-    story.append(Spacer(1, 3 * mm))
-    story.append(_para(f"Total: GHS {snapshot['total']}", st["h2"]))
-    story.append(_para("Thank you for shopping with us.", st["small"]))
-    doc.build(story, onFirstPage=_page_number, onLaterPages=_page_number)
+    items = Table(data, colWidths=cols, repeatRows=1)
+    items.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), ORANGE),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, TINT]),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("LINEBELOW", (0, -1), (-1, -1), 0.75, ORANGE),
+            ]
+        )
+    )
+    story.append(items)
+    story.append(Spacer(1, 4 * mm))
+    total = Table(
+        [
+            [
+                _para("TOTAL CREDITED (GHS)" if credit else "TOTAL (GHS)", cell),
+                _para(snapshot["total"], big_right(big)),
+            ]
+        ],
+        colWidths=[width * 0.28, width * 0.22],
+        hAlign="RIGHT",
+    )
+    total.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), TINT),
+                ("BOX", (0, 0), (-1, -1), 1, ORANGE),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    story.append(KeepTogether([total, Spacer(1, 8 * mm), _para("Thank you for shopping with us.", plain)]))
+
+    def first_page(canvas: Any, document: Any) -> None:
+        _footer(canvas, snapshot.get("shop") or SHOP, number)
+
+    def later_page(canvas: Any, document: Any) -> None:
+        canvas.saveState()
+        canvas.setFont("Helvetica-Bold", 8.5)
+        canvas.setFillColor(ORANGE)
+        canvas.drawString(15 * mm, A4[1] - 9 * mm, f"{snapshot.get('shop') or SHOP}  |  {label} {number}")
+        canvas.restoreState()
+        _footer(canvas, snapshot.get("shop") or SHOP, number)
+
+    doc.build(story, onFirstPage=first_page, onLaterPages=later_page, canvasmaker=_NumberedCanvas)
     return buffer.getvalue()
+
+
+def big_right(style: ParagraphStyle) -> ParagraphStyle:
+    return ParagraphStyle("bigr", parent=style, alignment=2, fontSize=15, leading=18)
+
+
+def _footer(canvas: Any, shop: str, number: str) -> None:
+    canvas.saveState()
+    canvas.setStrokeColor(colors.lightgrey)
+    canvas.line(15 * mm, 13 * mm, A4[0] - 15 * mm, 13 * mm)
+    canvas.setFont("Helvetica", 7.5)
+    canvas.setFillColor(colors.grey)
+    canvas.drawString(15 * mm, 9 * mm, f"{shop}  |  {number}")
+    canvas.restoreState()

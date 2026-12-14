@@ -184,9 +184,13 @@ class AdjustmentLineWriteSerializer(serializers.Serializer[object]):
     counted_quantity = serializers.IntegerField(min_value=0, max_value=1_000_000, required=False)  # count
 
 
+# a reversal is only ever posted by an approved branch request (B16.1)
+CREATE_REASONS = [(v, lbl) for v, lbl in AdjustmentReason.choices if v != AdjustmentReason.REVERSAL]
+
+
 class AdjustmentCreateSerializer(serializers.Serializer[object]):
     warehouse_id = serializers.IntegerField(min_value=1, required=False)  # only with several warehouses
-    reason_type = serializers.ChoiceField(choices=AdjustmentReason.choices)
+    reason_type = serializers.ChoiceField(choices=CREATE_REASONS)  # no reversal here (B16.1)
     reason = serializers.CharField(max_length=services.REASON_MAX)  # trimmed and non-blank by default
     lines = AdjustmentLineWriteSerializer(many=True, allow_empty=False, max_length=200)  # type: ignore[call-arg]
 
@@ -202,6 +206,7 @@ class AdjustmentLineSerializer(serializers.ModelSerializer[StockAdjustmentLine])
 
 class AdjustmentSerializer(serializers.ModelSerializer[StockAdjustment]):
     location_id = serializers.IntegerField()
+    reverses_id = serializers.IntegerField(allow_null=True)
     created_by = serializers.CharField(source="created_by.login_id")
     lines = AdjustmentLineSerializer(many=True)
 
@@ -213,6 +218,7 @@ class AdjustmentSerializer(serializers.ModelSerializer[StockAdjustment]):
             "location_id",
             "reason_type",
             "reason",
+            "reverses_id",
             "lines",
             "created_by",
             "created_at",
