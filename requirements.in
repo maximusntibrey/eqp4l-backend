@@ -1,5 +1,5 @@
 # Runtime dependencies (TASKS 2.3). Compile: scripts/compile-requirements.sh
-Django>=5.2,<5.3        # 5.2 LTS
+Django>=6.1.4,<6.2        # 5.2 LTS
 djangorestframework
 drf-spectacular
 psycopg[binary]
