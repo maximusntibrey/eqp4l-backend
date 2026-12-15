@@ -57,6 +57,9 @@ class PublicItemSerializer(serializers.Serializer[object]):
     in_stock = serializers.BooleanField()
     availability = serializers.SerializerMethodField()
     featured = serializers.SerializerMethodField()
+    best_seller = serializers.SerializerMethodField()
+    new_arrival = serializers.SerializerMethodField()
+    slug = serializers.SerializerMethodField()
 
     @extend_schema_field(serializers.DictField())
     def get_attributes(self, obj: Item) -> dict[str, Any]:
@@ -87,6 +90,21 @@ class PublicItemSerializer(serializers.Serializer[object]):
         online = getattr(obj, "online", None)
         return bool(online and online.featured)
 
+    @extend_schema_field(serializers.BooleanField())
+    def get_best_seller(self, obj: Item) -> bool:
+        online = getattr(obj, "online", None)
+        return bool(online and online.best_seller)
+
+    @extend_schema_field(serializers.BooleanField())
+    def get_new_arrival(self, obj: Item) -> bool:
+        online = getattr(obj, "online", None)
+        return bool(online and online.new_arrival)
+
+    @extend_schema_field(serializers.CharField())
+    def get_slug(self, obj: Item) -> str:
+        online = getattr(obj, "online", None)
+        return online.slug if online else ""
+
 
 class PublicQuerySerializer(serializers.Serializer[object]):
     q = serializers.CharField(required=False, allow_blank=True, max_length=100)
@@ -94,6 +112,8 @@ class PublicQuerySerializer(serializers.Serializer[object]):
     branch_id = serializers.IntegerField(required=False, min_value=1)
     in_stock = serializers.ChoiceField(choices=["true", "false"], required=False)
     featured = serializers.ChoiceField(choices=["true"], required=False)
+    best_seller = serializers.ChoiceField(choices=["true"], required=False)  # BST6.1
+    new_arrival = serializers.ChoiceField(choices=["true"], required=False)
 
 
 class PublicItemListView(generics.GenericAPIView[Item]):
@@ -143,8 +163,15 @@ class PublicItemListView(generics.GenericAPIView[Item]):
         if "category_id" in params:
             qs = qs.filter(category_id=params["category_id"])
         qs = apply_attribute_filters(qs, request.query_params, params.get("category_id"))
-        if "featured" in params:
-            qs = qs.filter(online__featured=True)
+        # A shelf (featured, best seller, new arrival) shows in the order the admin set; the first one asked
+        # for decides the order when several are asked for.
+        for flag in ("featured", "best_seller", "new_arrival"):
+            if flag in params:
+                qs = qs.filter(**{f"online__{flag}": True})
+        for flag in ("featured", "best_seller", "new_arrival"):
+            if flag in params:
+                qs = qs.order_by(f"online__{flag}_order", "name", "id")
+                break
         if "in_stock" in params:
             qs = qs.filter(in_stock=params["in_stock"] == "true")
         page = self.paginate_queryset(qs) or []

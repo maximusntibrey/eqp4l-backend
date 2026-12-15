@@ -21,7 +21,7 @@ from django.utils import timezone
 from accounts.models import User
 from audit.services import record_event
 from config.errors import ApiError
-from inventory.models import Item, ItemStatus
+from inventory.models import Category, Item, ItemStatus
 from inventory.services import check_image_upload
 from roles.permissions import require_action
 from shop.models import CmsBlock, CmsBlockItem, CmsKind, CmsRevision, CmsStatus
@@ -36,6 +36,12 @@ CONTENT_FIELDS = (
     "seo_title",
     "seo_description",
     "position",
+    "badge",
+    "title_accent",
+    "title_end",
+    "accent_text",
+    "icon",
+    "group",
 )
 SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 PREVIEW_HOURS = 24
@@ -48,7 +54,13 @@ NEEDS = {
     CmsKind.BANNER: ("title",),
     CmsKind.SLIDE: ("title",),
     CmsKind.PROMO: ("title",),
+    CmsKind.CATEGORY_TILE: ("category",),
+    CmsKind.MENU: ("title", "link_url", "group"),
+    CmsKind.FOOTER: ("slug", "body"),
+    CmsKind.SOCIAL: ("slug", "link_url"),
+    CmsKind.TRUST: ("title",),
 }
+NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
 
 def check_link(value: str) -> str:
@@ -65,7 +77,15 @@ def check_link(value: str) -> str:
     return link
 
 
-def clean_fields(data: dict[str, Any]) -> dict[str, Any]:
+def check_https(value: str) -> str:
+    """A social link leaves the store, so only an https address will do."""
+    link = value.strip()
+    if link and not re.fullmatch(r"https://[^\s/\\\x00-\x1f\x7f]+[^\s\\\x00-\x1f\x7f]*", link):
+        raise ApiError(400, "validation_error", "Use an https:// address.", "link_url")
+    return link
+
+
+def clean_fields(data: dict[str, Any], kind: str | None = None) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key in CONTENT_FIELDS:
         if key in data:
@@ -73,6 +93,11 @@ def clean_fields(data: dict[str, Any]) -> dict[str, Any]:
             out[key] = value if key == "position" else str(value or "").strip()
     if "link_url" in out:
         out["link_url"] = check_link(out["link_url"])
+    for key in ("icon", "group"):
+        if out.get(key) and not NAME.match(out[key]):
+            raise ApiError(400, "validation_error", "Use lower-case letters, digits and single dashes.", key)
+    if kind == CmsKind.SOCIAL and "link_url" in out:
+        out["link_url"] = check_https(out["link_url"])
     if out.get("slug") and not SLUG.match(out["slug"]):
         raise ApiError(400, "validation_error", "Use lower-case letters, digits and single dashes.", "slug")
     return out
@@ -82,6 +107,7 @@ def snapshot(block: CmsBlock) -> dict[str, Any]:
     """The restorable content: the text fields, the image and its alt text, and a collection's item ids."""
     data = {f: getattr(block, f) for f in (*CONTENT_FIELDS, "image", "alt_text")}
     data["item_ids"] = list(block.items.values_list("item_id", flat=True))
+    data["category_id"] = block.category_id
     return data
 
 
@@ -125,21 +151,38 @@ def _set_items(block: CmsBlock, item_ids: list[int]) -> None:
     )
 
 
+def _check_category(kind: str, data: dict[str, Any]) -> int | None:
+    """The category of a tile: required for a tile, refused on any other kind."""
+    given = data.get("category_id")
+    if kind != CmsKind.CATEGORY_TILE:
+        if given is not None:
+            raise ApiError(400, "validation_error", "Only a category tile has a category.", "category_id")
+        return None
+    if given is None:
+        raise ApiError(400, "validation_error", "A category tile needs a category.", "category_id")
+    if not Category.objects.filter(pk=given).exists():
+        raise ApiError(400, "validation_error", "No such category.", "category_id")
+    return int(given)
+
+
 def create_block(request: HttpRequest | None, actor: User, kind: str, data: dict[str, Any]) -> CmsBlock:
     require_action(actor, "shop.content.manage")
-    fields = clean_fields(data)
-    if kind in (CmsKind.PAGE, CmsKind.COLLECTION) and not fields.get("slug"):
-        raise ApiError(400, "validation_error", "A page or collection needs a slug.", "slug")
+    fields = clean_fields(data, kind)
+    if kind in (CmsKind.PAGE, CmsKind.COLLECTION, CmsKind.FOOTER, CmsKind.SOCIAL) and not fields.get("slug"):
+        raise ApiError(400, "validation_error", f"A {kind} needs a slug.", "slug")
+    category_id = _check_category(kind, data)
     try:
         with transaction.atomic():
-            block = CmsBlock.objects.create(kind=kind, created_by=actor, updated_by=actor, **fields)
+            block = CmsBlock.objects.create(
+                kind=kind, created_by=actor, updated_by=actor, category_id=category_id, **fields
+            )
             if "item_ids" in data:
                 _set_items(block, list(data["item_ids"]))
             _revise(block, actor, "created")
             _audit(request, actor, "cms_block_created", block)
     except IntegrityError:
         raise ApiError(
-            409, "conflict", "That slug is already used by another block of this kind.", "slug"
+            409, "conflict", "That slug (or category) is already used by another block of this kind.", "slug"
         ) from None
     return block
 
@@ -148,9 +191,9 @@ def update_block(
     request: HttpRequest | None, actor: User, block_id: int, version: int, data: dict[str, Any]
 ) -> CmsBlock:
     require_action(actor, "shop.content.manage")
-    fields = clean_fields(data)
     with transaction.atomic():
         block = _locked(block_id)
+        fields = clean_fields(data, block.kind)
         if block.version != version:
             raise ApiError(
                 409, "version_conflict", "Someone else changed this content. Reload it.", "version"
@@ -158,6 +201,11 @@ def update_block(
         changed = [k for k, v in fields.items() if getattr(block, k) != v]
         for key in changed:
             setattr(block, key, fields[key])
+        if "category_id" in data:
+            category_id = _check_category(block.kind, data)
+            if category_id != block.category_id:
+                block.category_id = category_id
+                changed.append("category_id")
         if "item_ids" in data:
             if list(data["item_ids"]) != list(block.items.values_list("item_id", flat=True)):
                 changed.append("item_ids")
@@ -304,6 +352,12 @@ def rollback_block(
         for key in (*CONTENT_FIELDS, "image", "alt_text"):
             if key in data:  # a field the old revision does not carry keeps its current value
                 setattr(block, key, data[key])
+        if (
+            block.kind == CmsKind.CATEGORY_TILE
+            and data.get("category_id")
+            and Category.objects.filter(pk=data["category_id"]).exists()
+        ):
+            block.category_id = data["category_id"]
         if block.status == CmsStatus.PUBLISHED:  # a live block may not go back to an unpublishable state
             _require_complete(block)
         if block.kind == CmsKind.COLLECTION:

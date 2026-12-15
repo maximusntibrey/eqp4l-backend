@@ -48,6 +48,7 @@ NOT_INVENTORY = {
     ("GET", "/health/"),
     ("GET", "/api/v1/public/items/"),
     ("GET", "/api/v1/public/items/{id}/"),
+    ("GET", "/api/v1/public/items/by-slug/{slug}/"),
     ("GET", "/api/v1/public/categories/"),
     ("GET", "/api/v1/public/branches/"),
     # BST1.2: the Website Admin's own work

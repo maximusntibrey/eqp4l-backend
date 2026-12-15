@@ -72,6 +72,9 @@ def branch_row(location: Location, row: BranchStoreSettings | None) -> dict[str,
         "location_name": location.name,
         "pickup_enabled": bool(row and row.pickup_enabled),
         "opening_hours": list(row.opening_hours) if row else [],
+        "address": row.address if row else "",
+        "phone": row.phone if row else "",
+        "map_url": row.map_url if row else "",
         "updated_at": row.updated_at if row else None,
     }
 
@@ -102,6 +105,10 @@ def update_branch(
         if hours != row.opening_hours:
             before["opening_hours"], after["opening_hours"] = row.opening_hours, hours
             row.opening_hours = hours
+        for field in ("address", "phone", "map_url"):
+            if field in changes and getattr(row, field) != changes[field]:
+                before[field], after[field] = getattr(row, field), changes[field]
+                setattr(row, field, changes[field])
         if after:
             row.updated_by = actor
             row.save()

@@ -1,10 +1,11 @@
 openapi: 3.0.3
 info:
   title: Payless4Laptops Inventory API
-  version: 1.19.1
+  version: 1.20.0
   description: |
     Contract-first API for Sprint 1 (B1.3). Published before the code; from B2 onward the
     drf-spectacular generated schema must match this file. Changes need owner approval.
+    v1.20.0 (BST6.1, CR19, additive: item shelves (best seller, new arrival, orders) and a readable slug per online item with redirects and a by-slug address, slide and promo fields, category tiles, menu, footer, social and trust content blocks, and address, phone, map link and hours on the public branch; see the changelog)
     v1.19.1 (FIX-1, wording only: a throttled phone now gets the same 202 as any other phone and nothing is sent; only the per-address limit answers 429)
     v1.19.0 (BST2.2, CR17, additive: the server-side cart, re-validated for price and stock, guest carts and the merge at sign-in; see the changelog)
     v1.18.0 (BST2.1, CR17, additive: store customer accounts, phone plus SMS code, profile, addresses, export and deletion; see the changelog)
@@ -1645,7 +1646,9 @@ paths:
         schema:
           type: string
         description: Filter on a searchable attribute.
-      - {name: featured, in: query, schema: {type: string, enum: ['true']}, description: Only items marked featured online (BST1.2).}
+      - {name: featured, in: query, schema: {type: string, enum: ['true']}, description: 'Only items marked featured online (BST1.2), in the order set by an admin (featured_order).'}
+      - {name: best_seller, in: query, schema: {type: string, enum: ['true']}, description: 'Only best sellers (BST6.1), in the order set by an admin. The first of featured, best_seller and new_arrival that is asked for decides the order.'}
+      - {name: new_arrival, in: query, schema: {type: string, enum: ['true']}, description: 'Only new arrivals (BST6.1), in the order set by an admin.'}
       - {name: X-Api-Key, in: header, required: false, schema: {type: string}, description: 'BST1.2: the storefront''s API key; a valid key is counted per key, a wrong or revoked one is 401.'}
       - name: branch_id
         in: query
@@ -3149,7 +3152,7 @@ paths:
       tags: [public]
       operationId: publicBranchesList
       summary: Public branches (pickup locations)
-      description: BST1.2 (CR17). Active branches only, never a warehouse.
+      description: BST1.2 (CR17). Active branches only, never a warehouse. BST6.1 adds address, phone, map link, opening hours and whether pickup is offered (empty until an admin enters them).
       x-permission: public
       security: []
       parameters:
@@ -3173,7 +3176,7 @@ paths:
       tags: [public]
       operationId: publicItemRetrieve
       summary: Public product detail with three-state availability per branch
-      description: BST1.2 (CR17). An item that is not published, not Active or has no price is the same 404 as one that does not exist. `max_price` is the base maximum; each branch row carries that branch's maximum. Never the minimum, cost or a quantity.
+      description: BST1.2 (CR17). An item that is not published, not Active or has no price is the same 404 as one that does not exist. `max_price` is the base maximum; each branch row carries that branch's maximum. Never the minimum, cost or a quantity. BST6.1 adds that an item that has a slug answers 301 to `/public/items/by-slug/{slug}/` (an empty body); only an item without a slug is served here.
       x-permission: public
       security: []
       parameters:
@@ -3185,6 +3188,39 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/PublicItemDetail'}
+        '301':
+          description: The item has a readable address; follow `Location`.
+          headers:
+            Location: {schema: {type: string}, description: '`/api/v1/public/items/by-slug/{slug}/`'}
+        '304': {description: Not modified (the caller's `If-None-Match` matches).}
+        '401':
+          description: The `X-Api-Key` is wrong or revoked (`invalid_api_key`). No key at all is allowed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+  /api/v1/public/items/by-slug/{slug}/:
+    get:
+      tags: [public]
+      operationId: publicItemBySlugRetrieve
+      summary: Public product detail by its readable address
+      description: BST6.1 (CR19). The same answer as `/public/items/{id}/`. A slug the item used before answers 301 to its current slug; a missing or unpublished item is the same 404 as any other miss. A slug is lower-case letters, digits and single dashes, at most 80, always with a letter.
+      x-permission: public
+      security: []
+      parameters:
+        - {name: slug, in: path, required: true, schema: {type: string, maxLength: 80, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}}
+        - {name: X-Api-Key, in: header, required: false, schema: {type: string}, description: The storefront's API key. Without it the per-address limit applies; with it the key's own limit.}
+      responses:
+        '200':
+          description: The answer. Cacheable (`Cache-Control`, `ETag`); a matching `If-None-Match` gets 304 with no body.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublicItemDetail'}
+        '301':
+          description: An old address of the item; follow `Location`.
+          headers:
+            Location: {schema: {type: string}, description: '`/api/v1/public/items/by-slug/{slug}/`'}
         '304': {description: Not modified (the caller's `If-None-Match` matches).}
         '401':
           description: The `X-Api-Key` is wrong or revoked (`invalid_api_key`). No key at all is allowed.
@@ -6756,6 +6792,13 @@ components:
           $ref: '#/components/schemas/PublicAvailability'
         featured:
           type: boolean
+        best_seller:
+          type: boolean
+        new_arrival:
+          type: boolean
+        slug:
+          type: string
+          description: The readable address of the item (empty for an item online before slugs).
         in_stock:
           type: boolean
         max_price:
@@ -6767,7 +6810,10 @@ components:
       required:
       - attributes
       - availability
+      - best_seller
       - featured
+      - new_arrival
+      - slug
       - category
       - id
       - image_url
@@ -7144,11 +7190,16 @@ components:
         item_count: {type: integer, description: Published items in the category.}
     PublicBranch:
       type: object
-      required: [id, name, code]
+      required: [id, name, code, address, phone, map_url, opening_hours, pickup_enabled]
       properties:
         id: {type: integer}
         name: {type: string}
         code: {type: string}
+        address: {type: string, description: Empty until an admin enters it.}
+        phone: {type: string}
+        map_url: {type: string, description: 'An https link, or empty.'}
+        opening_hours: {type: array, items: {$ref: '#/components/schemas/OpeningHoursEntry'}, description: One entry per open day; empty until set.}
+        pickup_enabled: {type: boolean}
     PublicAvailability:
       type: string
       enum: [in_stock, few, out_of_stock]
@@ -7163,10 +7214,11 @@ components:
         max_price: {type: string, nullable: true, example: '1000.00'}
     PublicItemDetail:
       type: object
-      required: [id, sku, name, description, category, attributes, image_url, image_urls, seo_title, seo_description, featured, max_price, availability, branches]
+      required: [id, sku, slug, name, description, category, attributes, image_url, image_urls, seo_title, seo_description, featured, best_seller, new_arrival, max_price, availability, branches]
       properties:
         id: {type: integer}
         sku: {type: string}
+        slug: {type: string, description: 'The readable address; empty only for an item put online before slugs existed.'}
         name: {type: string}
         description: {type: string}
         category: {$ref: '#/components/schemas/PublicCategory'}
@@ -7176,6 +7228,8 @@ components:
         seo_title: {type: string}
         seo_description: {type: string}
         featured: {type: boolean}
+        best_seller: {type: boolean}
+        new_arrival: {type: boolean}
         max_price: {type: string, nullable: true, example: '1000.00'}
         availability: {$ref: '#/components/schemas/PublicAvailability'}
         branches:
@@ -7183,7 +7237,7 @@ components:
           items: {$ref: '#/components/schemas/PublicBranchAvailability'}
     OnlineItem:
       type: object
-      required: [id, sku, name, category_id, status, published, featured, seo_title, seo_description, max_price, publishable, published_at]
+      required: [id, sku, name, category_id, status, published, featured, best_seller, new_arrival, featured_order, best_seller_order, new_arrival_order, slug, seo_title, seo_description, max_price, publishable, published_at]
       properties:
         id: {type: integer}
         sku: {type: string}
@@ -7192,9 +7246,15 @@ components:
         status: {$ref: '#/components/schemas/ItemStatus'}
         published: {type: boolean}
         featured: {type: boolean}
+        best_seller: {type: boolean}
+        new_arrival: {type: boolean}
+        featured_order: {type: integer, minimum: 0, description: 'Place in the featured shelf, lowest first (ties by name).'}
+        best_seller_order: {type: integer, minimum: 0}
+        new_arrival_order: {type: integer, minimum: 0}
+        slug: {type: string, description: 'Made once from the display name when the item is first published; empty before that.'}
         seo_title: {type: string, maxLength: 70}
         seo_description: {type: string, maxLength: 160}
-        max_price: {type: string, nullable: true, example: '1000.00'}
+        max_price: {type: string, nullable: true, example: '1000.00', description: 'Read-only here. The minimum, cost and stock are never shown.'}
         publishable: {type: boolean, description: True when the item is Active and has a price.}
         published_at: {type: string, format: date-time, nullable: true}
     OnlineItemUpdate:
@@ -7202,8 +7262,15 @@ components:
       properties:
         published: {type: boolean}
         featured: {type: boolean}
+        best_seller: {type: boolean}
+        new_arrival: {type: boolean}
+        featured_order: {type: integer, minimum: 0, maximum: 100000}
+        best_seller_order: {type: integer, minimum: 0, maximum: 100000}
+        new_arrival_order: {type: integer, minimum: 0, maximum: 100000}
+        slug: {type: string, maxLength: 80, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$', description: 'Lower-case letters, digits and single dashes, with at least one letter. Taken (now or as an old slug of any item) is 409 `conflict`; the item''s previous slug keeps redirecting.'}
         seo_title: {type: string, maxLength: 70}
         seo_description: {type: string, maxLength: 160}
+      description: 'Price (`max_price`, `min_price`, `price`), `cost`, stock (`quantity`, `on_hand`, `stock`), `sku` and `name` are refused with 400 naming the field.'
     ApiKey:
       type: object
       required: [id, name, prefix, rate_limit, created_at, last_used_at, revoked_at]
@@ -7424,10 +7491,11 @@ components:
         payload: {type: object, additionalProperties: true}
     CmsKind:
       type: string
-      enum: [banner, slide, promo, announcement, collection, page]
+      enum: [banner, slide, promo, announcement, collection, page, category_tile, menu, footer, social, trust]
+      description: 'BST6.1 adds category_tile (needs `category_id`, one per category), menu (a link; `group` is `header` or a footer column), footer (a text; slug names it), social (slug is the network; link must be https) and trust (one trust-strip item with an `icon`).'
     CmsBlock:
       type: object
-      required: [id, kind, slug, title, subtitle, body, link_url, button_label, image_url, alt_text, seo_title, seo_description, position, status, live_state, starts_at, ends_at, version, item_ids, updated_at]
+      required: [id, kind, slug, title, subtitle, body, link_url, button_label, badge, title_accent, title_end, accent_text, icon, group, category_id, image_url, alt_text, seo_title, seo_description, position, status, live_state, starts_at, ends_at, version, item_ids, updated_at]
       properties:
         id: {type: integer}
         kind: {$ref: '#/components/schemas/CmsKind'}
@@ -7437,6 +7505,13 @@ components:
         body: {type: string, description: 'Plain text; the storefront escapes it.'}
         link_url: {type: string}
         button_label: {type: string}
+        badge: {type: string, maxLength: 60, description: Small label on a slide or promo.}
+        title_accent: {type: string, maxLength: 80, description: The highlighted part of a headline.}
+        title_end: {type: string, maxLength: 200, description: The headline after the accent.}
+        accent_text: {type: string, maxLength: 80, description: The handwritten accent line.}
+        icon: {type: string, maxLength: 40}
+        group: {type: string, maxLength: 40}
+        category_id: {type: integer, nullable: true, description: 'Only a category_tile has one.'}
         image_url: {type: string, nullable: true}
         alt_text: {type: string, description: Required whenever there is a picture.}
         seo_title: {type: string}
@@ -7460,6 +7535,13 @@ components:
         body: {type: string, maxLength: 20000}
         link_url: {type: string, maxLength: 300}
         button_label: {type: string, maxLength: 60}
+        badge: {type: string, maxLength: 60, description: Small label on a slide or promo.}
+        title_accent: {type: string, maxLength: 80, description: The highlighted part of a headline.}
+        title_end: {type: string, maxLength: 200, description: The headline after the accent.}
+        accent_text: {type: string, maxLength: 80, description: The handwritten accent line.}
+        icon: {type: string, maxLength: 40, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+        group: {type: string, maxLength: 40, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+        category_id: {type: integer, minimum: 1, description: 'Required for, and only allowed on, a category_tile.'}
         seo_title: {type: string, maxLength: 70}
         seo_description: {type: string, maxLength: 160}
         position: {type: integer, minimum: 0, maximum: 10000}
@@ -7475,6 +7557,13 @@ components:
         body: {type: string, maxLength: 20000}
         link_url: {type: string, maxLength: 300}
         button_label: {type: string, maxLength: 60}
+        badge: {type: string, maxLength: 60, description: Small label on a slide or promo.}
+        title_accent: {type: string, maxLength: 80, description: The highlighted part of a headline.}
+        title_end: {type: string, maxLength: 200, description: The headline after the accent.}
+        accent_text: {type: string, maxLength: 80, description: The handwritten accent line.}
+        icon: {type: string, maxLength: 40, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+        group: {type: string, maxLength: 40, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+        category_id: {type: integer, minimum: 1}
         seo_title: {type: string, maxLength: 70}
         seo_description: {type: string, maxLength: 160}
         position: {type: integer, minimum: 0, maximum: 10000}
@@ -7524,7 +7613,7 @@ components:
         max_price: {type: string, nullable: true, example: '1000.00'}
     PublicCmsBlock:
       type: object
-      required: [id, kind, slug, title, subtitle, body, link_url, button_label, image_url, alt_text, seo_title, seo_description, position, items]
+      required: [id, kind, slug, title, subtitle, body, link_url, button_label, badge, title_accent, title_end, accent_text, icon, group, category_id, category_name, image_url, alt_text, seo_title, seo_description, position, items]
       properties:
         id: {type: integer}
         kind: {$ref: '#/components/schemas/CmsKind'}
@@ -7534,6 +7623,14 @@ components:
         body: {type: string}
         link_url: {type: string}
         button_label: {type: string}
+        badge: {type: string}
+        title_accent: {type: string}
+        title_end: {type: string}
+        accent_text: {type: string}
+        icon: {type: string}
+        group: {type: string}
+        category_id: {type: integer, nullable: true}
+        category_name: {type: string, nullable: true}
         image_url: {type: string, nullable: true}
         alt_text: {type: string}
         seo_title: {type: string}
@@ -7542,7 +7639,7 @@ components:
         items: {type: array, items: {$ref: '#/components/schemas/PublicCmsItem'}}
     PublicContent:
       type: object
-      required: [announcement, banners, slides, promos, collections, pages]
+      required: [announcement, banners, slides, promos, collections, pages, category_tiles, menu, footer, social, trust]
       properties:
         announcement: {allOf: [{$ref: '#/components/schemas/PublicCmsBlock'}], nullable: true}
         banners: {type: array, items: {$ref: '#/components/schemas/PublicCmsBlock'}}
@@ -7550,6 +7647,11 @@ components:
         promos: {type: array, items: {$ref: '#/components/schemas/PublicCmsBlock'}}
         collections: {type: array, items: {$ref: '#/components/schemas/PublicCmsBlock'}}
         pages: {type: array, items: {$ref: '#/components/schemas/PublicCmsBlock'}, description: 'Without their body: read a page at /public/pages/{slug}/.'}
+        category_tiles: {type: array, items: {$ref: '#/components/schemas/PublicCmsBlock'}, description: 'BST6.1. A tile is listed only while its category holds a published item.'}
+        menu: {type: array, items: {$ref: '#/components/schemas/PublicCmsBlock'}, description: 'BST6.1. Links in `position` order; `group` says header or footer column.'}
+        footer: {type: array, items: {$ref: '#/components/schemas/PublicCmsBlock'}, description: BST6.1. Footer texts (slug names each).}
+        social: {type: array, items: {$ref: '#/components/schemas/PublicCmsBlock'}, description: 'BST6.1. One per network; `link_url` is https.'}
+        trust: {type: array, items: {$ref: '#/components/schemas/PublicCmsBlock'}, description: 'BST6.1. The trust strip: icon, title, subtitle.'}
     StoreSettings:
       type: object
       required: [unpaid_hold_minutes, cash_requires_verified_account, cash_max_open_orders, cash_no_show_strike_limit, contact_phone, contact_email, contact_address, updated_at]
@@ -7581,18 +7683,24 @@ components:
         closes: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', example: '18:00', description: Later than `opens`.}
     BranchStoreSettings:
       type: object
-      required: [location_id, location_name, pickup_enabled, opening_hours, updated_at]
+      required: [location_id, location_name, pickup_enabled, opening_hours, address, phone, map_url, updated_at]
       properties:
         location_id: {type: integer}
         location_name: {type: string}
         pickup_enabled: {type: boolean}
         opening_hours: {type: array, items: {$ref: '#/components/schemas/OpeningHoursEntry'}, description: One entry per open day; a day without an entry is closed.}
+        address: {type: string, maxLength: 300}
+        phone: {type: string, maxLength: 30}
+        map_url: {type: string, maxLength: 300, description: 'An https link, or empty.'}
         updated_at: {type: string, format: date-time, nullable: true}
     BranchStoreSettingsUpdate:
       type: object
       properties:
         pickup_enabled: {type: boolean}
         opening_hours: {type: array, items: {$ref: '#/components/schemas/OpeningHoursEntry'}}
+        address: {type: string, maxLength: 300}
+        phone: {type: string, maxLength: 30, pattern: '^\\+?[0-9][0-9 ()-]{5,28}$'}
+        map_url: {type: string, maxLength: 300, description: 'An https link, or empty.'}
     ServiceQuoteLineInput:
       type: object
       required: [line_type, description, quantity, unit_price]

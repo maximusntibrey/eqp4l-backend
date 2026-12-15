@@ -284,7 +284,16 @@ def test_branches_list_is_active_branches_only(locations: dict[str, Any]) -> Non
 
     Location.objects.filter(pk=locations["b"].pk).update(is_active=False)
     rows = APIClient().get("/api/v1/public/branches/").json()
-    assert [r["code"] for r in rows] == ["A"] and set(rows[0]) == {"id", "name", "code"}
+    assert [r["code"] for r in rows] == ["A"] and set(rows[0]) == {
+        "id",
+        "name",
+        "code",
+        "address",
+        "phone",
+        "map_url",
+        "opening_hours",
+        "pickup_enabled",
+    }
 
 
 # ---- caching ---------------------------------------------------------------------------------------------

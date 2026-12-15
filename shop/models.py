@@ -22,9 +22,27 @@ class ItemOnline(models.Model):
     seo_title = models.CharField(max_length=70, blank=True, default="")
     seo_description = models.CharField(max_length=160, blank=True, default="")
     featured = models.BooleanField(default=False)
+    best_seller = models.BooleanField(default=False)  # BST6.1
+    new_arrival = models.BooleanField(default=False)
+    # Order inside each shelf, lowest first (ties by name): one number per shelf, so an item may sit first
+    # among the best sellers and last among the featured.
+    featured_order = models.PositiveIntegerField(default=0)
+    best_seller_order = models.PositiveIntegerField(default=0)
+    new_arrival_order = models.PositiveIntegerField(default=0)
+    # The readable URL name (BST6.1): made once from the display name when the item is first published and
+    # then kept; an admin may change it, and the old ones keep redirecting (`old_slugs`).
+    slug = models.CharField(max_length=80, blank=True, default="")
+    old_slugs = models.JSONField(default=list, blank=True)
     published_at = models.DateTimeField(null=True, blank=True)
     published_by = models.ForeignKey(USER, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["slug"], condition=~models.Q(slug=""), name="item_online_unique_slug"
+            )
+        ]
 
 
 class ApiKey(models.Model):
@@ -51,6 +69,11 @@ class CmsKind(models.TextChoices):
     ANNOUNCEMENT = "announcement"
     COLLECTION = "collection"
     PAGE = "page"
+    CATEGORY_TILE = "category_tile"  # BST6.1: the picture and words of a category on the home page
+    MENU = "menu"  # one link of the header menu or a footer column (`group` says which)
+    FOOTER = "footer"  # one footer text (slug: about, copyright, ...)
+    SOCIAL = "social"  # one social link (slug: the network)
+    TRUST = "trust"  # one item of the trust strip (icon, title, subtitle)
 
 
 class CmsStatus(models.TextChoices):
@@ -66,6 +89,17 @@ class CmsBlock(models.Model):
     body = models.TextField(blank=True, default="")  # plain text: the storefront escapes it
     link_url = models.CharField(max_length=300, blank=True, default="")
     button_label = models.CharField(max_length=60, blank=True, default="")
+    badge = models.CharField(max_length=60, blank=True, default="")  # BST6.1: small label on a slide or promo
+    title_accent = models.CharField(
+        max_length=80, blank=True, default=""
+    )  # the highlighted part of a headline
+    title_end = models.CharField(max_length=200, blank=True, default="")  # the headline after the accent
+    accent_text = models.CharField(max_length=80, blank=True, default="")  # the handwritten line
+    icon = models.CharField(max_length=40, blank=True, default="")  # icon name from the storefront's set
+    group = models.CharField(max_length=40, blank=True, default="")  # menu: "header" or a footer column
+    category = models.ForeignKey(
+        "inventory.Category", null=True, blank=True, on_delete=models.PROTECT, related_name="+"
+    )
     image = models.CharField(max_length=255, blank=True, default="")
     alt_text = models.CharField(max_length=200, blank=True, default="")
     seo_title = models.CharField(max_length=70, blank=True, default="")
@@ -100,8 +134,19 @@ class CmsBlock(models.Model):
                 name="cms_blocks_window_order",
             ),
             models.CheckConstraint(
-                condition=~models.Q(kind__in=["page", "collection"]) | models.Q(slug__gt=""),
+                condition=~models.Q(kind__in=["page", "collection", "footer", "social"])
+                | models.Q(slug__gt=""),
                 name="cms_blocks_slug_for_pages",
+            ),
+            models.UniqueConstraint(
+                fields=["category"],
+                condition=models.Q(kind="category_tile"),
+                name="cms_blocks_one_tile_per_category",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(kind="category_tile", category__isnull=False)
+                | (~models.Q(kind="category_tile") & models.Q(category__isnull=True)),
+                name="cms_blocks_category_only_for_tiles",
             ),
             models.CheckConstraint(condition=models.Q(version__gte=1), name="cms_blocks_version_positive"),
         ]
@@ -200,6 +245,10 @@ class BranchStoreSettings(models.Model):
     )
     pickup_enabled = models.BooleanField(default=False)
     opening_hours = models.JSONField(default=list, blank=True)
+    # BST6.1: what the public branch list shows besides the hours
+    address = models.CharField(max_length=300, blank=True, default="")
+    phone = models.CharField(max_length=30, blank=True, default="")
+    map_url = models.CharField(max_length=300, blank=True, default="")
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey(USER, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
 

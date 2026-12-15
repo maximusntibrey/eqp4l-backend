@@ -234,6 +234,15 @@ def _published_item(w: dict[str, Any]) -> int:
     return int(w["item"].pk)
 
 
+def _published_slug(w: dict[str, Any]) -> str:
+    """The world's item, online with a readable address (BST6.1)."""
+    from shop.models import ItemOnline
+
+    _published_item(w)
+    ItemOnline.objects.update_or_create(item=w["item"], defaults={"slug": "matrix-item"})
+    return "matrix-item"
+
+
 def _live_key(w: dict[str, Any]) -> int:
     from shop.models import ApiKey
 
@@ -1021,6 +1030,10 @@ OPS: dict[tuple[str, str], tuple[set[str], Callable[[dict[str, Any], str], Built
         EVERYONE,
         lambda w, r: (f"/api/v1/public/items/{_published_item(w)}/", None, "json"),
     ),
+    ("GET", "/api/v1/public/items/by-slug/{slug}/"): (
+        EVERYONE,
+        lambda w, r: (f"/api/v1/public/items/by-slug/{_published_slug(w)}/", None, "json"),
+    ),
     ("GET", "/api/v1/online-items/"): ({SA}, lambda w, r: ("/api/v1/online-items/", None, "json")),
     ("GET", "/api/v1/online-items/{id}/"): (
         {SA},
@@ -1474,6 +1487,7 @@ def test_operation_per_role(op: tuple[str, str], role: str, w: dict[str, Any]) -
         "/api/v1/auth/csrf/",
         "/api/v1/public/items/",
         "/api/v1/public/items/{id}/",
+        "/api/v1/public/items/by-slug/{slug}/",
         "/api/v1/public/categories/",
         "/api/v1/public/branches/",
         "/api/v1/public/content/",

@@ -21,6 +21,7 @@ from shop import services
 from shop.models import ApiKey
 
 ERROR = ErrorSerializer
+READ_ONLY_HERE = ("max_price", "min_price", "price", "cost", "quantity", "on_hand", "stock", "sku", "name")
 RATE = re.compile(r"^[1-9][0-9]{0,5}/(sec|min|hour|day)$")
 
 
@@ -32,6 +33,12 @@ class OnlineItemSerializer(serializers.Serializer[object]):
     status = serializers.CharField()
     published = serializers.BooleanField()
     featured = serializers.BooleanField()
+    best_seller = serializers.BooleanField()
+    new_arrival = serializers.BooleanField()
+    featured_order = serializers.IntegerField()
+    best_seller_order = serializers.IntegerField()
+    new_arrival_order = serializers.IntegerField()
+    slug = serializers.CharField(allow_blank=True)
     seo_title = serializers.CharField()
     seo_description = serializers.CharField()
     max_price = serializers.CharField(allow_null=True)
@@ -42,6 +49,12 @@ class OnlineItemSerializer(serializers.Serializer[object]):
 class OnlineItemUpdateSerializer(serializers.Serializer[object]):
     published = serializers.BooleanField(required=False)
     featured = serializers.BooleanField(required=False)
+    best_seller = serializers.BooleanField(required=False)
+    new_arrival = serializers.BooleanField(required=False)
+    featured_order = serializers.IntegerField(min_value=0, max_value=100000, required=False)
+    best_seller_order = serializers.IntegerField(min_value=0, max_value=100000, required=False)
+    new_arrival_order = serializers.IntegerField(min_value=0, max_value=100000, required=False)
+    slug = serializers.CharField(max_length=80, required=False)
     seo_title = serializers.CharField(max_length=70, required=False, allow_blank=True)
     seo_description = serializers.CharField(max_length=160, required=False, allow_blank=True)
 
@@ -61,6 +74,12 @@ def _online_raw(item: Item) -> dict[str, Any]:
         "status": item.status,
         "published": item.show_on_website,
         "featured": bool(online and online.featured),
+        "best_seller": bool(online and online.best_seller),
+        "new_arrival": bool(online and online.new_arrival),
+        "featured_order": online.featured_order if online else 0,
+        "best_seller_order": online.best_seller_order if online else 0,
+        "new_arrival_order": online.new_arrival_order if online else 0,
+        "slug": online.slug if online else "",
         "seo_title": online.seo_title if online else "",
         "seo_description": online.seo_description if online else "",
         "max_price": None if price is None else money(price.max_price),
@@ -117,6 +136,10 @@ class OnlineItemDetailView(generics.GenericAPIView[Any]):
     )
     def patch(self, request: Request, id: int) -> Response:
         user = cast(User, request.user)
+        # Price, stock and cost belong to the staff app's own screens: say so instead of ignoring them.
+        for name in READ_ONLY_HERE:
+            if isinstance(request.data, dict) and name in request.data:
+                raise ApiError(400, "validation_error", f"{name} cannot be changed here.", name)
         serializer = OnlineItemUpdateSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         changes = dict(serializer.validated_data)

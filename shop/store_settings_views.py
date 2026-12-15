@@ -63,12 +63,30 @@ class BranchStoreSettingsSerializer(serializers.Serializer[object]):
     location_name = serializers.CharField()
     pickup_enabled = serializers.BooleanField()
     opening_hours = OpeningHoursEntrySerializer(many=True)
+    address = serializers.CharField(allow_blank=True)
+    phone = serializers.CharField(allow_blank=True)
+    map_url = serializers.CharField(allow_blank=True)
     updated_at = serializers.DateTimeField(allow_null=True)
 
 
 class BranchStoreSettingsUpdateSerializer(serializers.Serializer[object]):
     pickup_enabled = serializers.BooleanField(required=False)
     opening_hours = OpeningHoursEntrySerializer(many=True, required=False)
+    address = serializers.CharField(max_length=300, required=False, allow_blank=True)
+    phone = serializers.CharField(max_length=30, required=False, allow_blank=True)
+    map_url = serializers.CharField(max_length=300, required=False, allow_blank=True)
+
+    def validate_phone(self, value: str) -> str:
+        value = value.strip()
+        if value and not re.fullmatch(r"\+?[0-9][0-9 ()-]{5,28}", value):
+            raise serializers.ValidationError("Use digits, spaces and an optional leading +.")
+        return value
+
+    def validate_map_url(self, value: str) -> str:
+        value = value.strip()
+        if value and not re.fullmatch(r"https://[^\s\\\x00-\x1f\x7f/]+[^\s\\\x00-\x1f\x7f]*", value):
+            raise serializers.ValidationError("Use an https:// address.")
+        return value
 
     def validate_opening_hours(self, value: list[dict[str, Any]]) -> list[dict[str, Any]]:
         days = [h["day"] for h in value]
@@ -164,7 +182,12 @@ class BranchStoreSettingsDetailView(generics.GenericAPIView[Any]):
         serializer.is_valid(raise_exception=True)
         changes = dict(serializer.validated_data)
         if not changes:
-            raise ApiError(400, "validation_error", "Send pickup_enabled or opening_hours.", "pickup_enabled")
+            raise ApiError(
+                400,
+                "validation_error",
+                "Send pickup_enabled, opening_hours, address, phone or map_url.",
+                "pickup_enabled",
+            )
 
         def work() -> tuple[int, Any]:
             row = rules.update_branch(request._request, user, location_id, changes)

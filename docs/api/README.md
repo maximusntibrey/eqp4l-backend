@@ -122,6 +122,14 @@ Planning view, not part of the published contract. **BUILT** = the operation exi
 
 ## Changelog
 
+### 1.20.0 (BST6.1, CR19; additive)
+
+- Items: `best_seller`, `new_arrival`, `featured_order`, `best_seller_order`, `new_arrival_order` and `slug` on `OnlineItem` (read) and `OnlineItemUpdate` (write, Super Admin and Website Admin). The public item list and detail carry `slug`, `best_seller` and `new_arrival`; the list takes `best_seller=true` and `new_arrival=true` next to `featured=true` and shows a shelf in the admin's order (lowest first, ties by name). Price, cost, stock, `sku` and `name` sent to `PATCH /online-items/{id}/` are refused with 400 naming the field.
+- Slug: made once from the display name (brand and name) when an item is first published (numbered `-2`, `-3` on a clash), kept when the name changes, editable by an admin (409 `conflict` when taken, now or as an old slug of any item; 400 when malformed). New `GET /public/items/by-slug/{slug}/`; `GET /public/items/{id}/` answers 301 to it for any item that has a slug, and an old slug answers 301 to the current one. Existing online items got slugs in `shop.0005`.
+- Content (`/cms/blocks/`, `/public/content/`): new block kinds `category_tile`, `menu`, `footer`, `social`, `trust`; new fields `badge`, `title_accent`, `title_end`, `accent_text`, `icon`, `group`, `category_id` on the admin and public block. `PublicContent` gains `category_tiles`, `menu`, `footer`, `social`, `trust`. A tile is listed only while its category holds a published item. Social links must be https.
+- Branches: `PublicBranch` gains `address`, `phone`, `map_url`, `opening_hours`, `pickup_enabled`; `BranchStoreSettings` and its update take `address`, `phone`, `map_url` (https). Empty until an admin enters them.
+- Migrations `shop.0004` (columns and constraints) and `shop.0005` (slug backfill), local only until the owner approves the release. No existing field or path changed or removed.
+
 ### 1.19.1 (FIX-1; wording only)
 
 - `POST /shop/auth/request-code/`: a phone over its per-minute or per-hour limit gets the same 202 and body as any other phone and no SMS is sent, so the answer cannot show recent activity. The 429 `slow_down` and `too_many_codes` answers are gone from this path; the per-address 429 stays. No schema change.

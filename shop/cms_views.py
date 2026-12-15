@@ -20,6 +20,7 @@ from inventory.views import IDEMPOTENCY
 from roles.permissions import action_permissions
 from shop import cms
 from shop.cache import cached, no_store
+from shop.catalogue import public_categories
 from shop.models import CmsBlock, CmsKind, CmsRevision, CmsStatus
 from shop.publicauth import ApiKeyAuthentication, PublicKeyRateThrottle
 
@@ -40,6 +41,13 @@ class CmsBlockSerializer(serializers.Serializer[Any]):
     body = serializers.CharField(allow_blank=True)
     link_url = serializers.CharField(allow_blank=True)
     button_label = serializers.CharField(allow_blank=True)
+    badge = serializers.CharField(allow_blank=True)
+    title_accent = serializers.CharField(allow_blank=True)
+    title_end = serializers.CharField(allow_blank=True)
+    accent_text = serializers.CharField(allow_blank=True)
+    icon = serializers.CharField(allow_blank=True)
+    group = serializers.CharField(allow_blank=True)
+    category_id = serializers.IntegerField(allow_null=True)
     image_url = serializers.SerializerMethodField()
     alt_text = serializers.CharField(allow_blank=True)
     seo_title = serializers.CharField(allow_blank=True)
@@ -70,6 +78,13 @@ class CmsFieldsMixin(serializers.Serializer[Any]):
     body = serializers.CharField(max_length=20000, required=False, allow_blank=True)
     link_url = serializers.CharField(max_length=300, required=False, allow_blank=True)
     button_label = serializers.CharField(max_length=60, required=False, allow_blank=True)
+    badge = serializers.CharField(max_length=60, required=False, allow_blank=True)
+    title_accent = serializers.CharField(max_length=80, required=False, allow_blank=True)
+    title_end = serializers.CharField(max_length=200, required=False, allow_blank=True)
+    accent_text = serializers.CharField(max_length=80, required=False, allow_blank=True)
+    icon = serializers.CharField(max_length=40, required=False, allow_blank=True)
+    group = serializers.CharField(max_length=40, required=False, allow_blank=True)
+    category_id = serializers.IntegerField(min_value=1, required=False)
     seo_title = serializers.CharField(max_length=70, required=False, allow_blank=True)
     seo_description = serializers.CharField(max_length=160, required=False, allow_blank=True)
     position = serializers.IntegerField(min_value=0, max_value=10000, required=False)
@@ -397,6 +412,14 @@ class PublicCmsBlockSerializer(serializers.Serializer[Any]):
     body = serializers.CharField(allow_blank=True)
     link_url = serializers.CharField(allow_blank=True)
     button_label = serializers.CharField(allow_blank=True)
+    badge = serializers.CharField(allow_blank=True)
+    title_accent = serializers.CharField(allow_blank=True)
+    title_end = serializers.CharField(allow_blank=True)
+    accent_text = serializers.CharField(allow_blank=True)
+    icon = serializers.CharField(allow_blank=True)
+    group = serializers.CharField(allow_blank=True)
+    category_id = serializers.IntegerField(allow_null=True)
+    category_name = serializers.CharField(allow_null=True)
     image_url = serializers.CharField(allow_null=True)
     alt_text = serializers.CharField(allow_blank=True)
     seo_title = serializers.CharField(allow_blank=True)
@@ -412,6 +435,11 @@ class PublicContentSerializer(serializers.Serializer[Any]):
     promos = PublicCmsBlockSerializer(many=True)
     collections = PublicCmsBlockSerializer(many=True)
     pages = PublicCmsBlockSerializer(many=True)
+    category_tiles = PublicCmsBlockSerializer(many=True)
+    menu = PublicCmsBlockSerializer(many=True)
+    footer = PublicCmsBlockSerializer(many=True)
+    social = PublicCmsBlockSerializer(many=True)
+    trust = PublicCmsBlockSerializer(many=True)
 
 
 def public_block(block: CmsBlock, *, with_body: bool = True, with_items: bool = True) -> dict[str, Any]:
@@ -441,6 +469,14 @@ def public_block(block: CmsBlock, *, with_body: bool = True, with_items: bool = 
         "body": block.body if with_body else "",
         "link_url": block.link_url,
         "button_label": block.button_label,
+        "badge": block.badge,
+        "title_accent": block.title_accent,
+        "title_end": block.title_end,
+        "accent_text": block.accent_text,
+        "icon": block.icon,
+        "group": block.group,
+        "category_id": block.category_id,
+        "category_name": block.category.name if block.category else None,
         "image_url": image_url(block),
         "alt_text": block.alt_text,
         "seo_title": block.seo_title,
@@ -469,7 +505,8 @@ class PublicContentView(_PublicCms):
         responses={200: PublicContentSerializer, 401: ERROR, 429: ERROR},
     )
     def get(self, request: Request) -> Response:
-        live = list(cms.live_blocks().order_by("position", "id"))
+        live = list(cms.live_blocks().select_related("category").order_by("position", "id"))
+        shown_categories = {c.pk for c in public_categories()}
         by_kind: dict[str, list[CmsBlock]] = {k: [] for k in KINDS}
         for block in live:
             by_kind[block.kind].append(block)
@@ -482,6 +519,14 @@ class PublicContentView(_PublicCms):
             "collections": [public_block(b) for b in by_kind["collection"]],
             # the page list carries no body: the page itself is /public/pages/{slug}/
             "pages": [public_block(b, with_body=False) for b in by_kind["page"]],
+            # a tile shows only while its category holds a published item (the same rule as the category list)
+            "category_tiles": [
+                public_block(b) for b in by_kind["category_tile"] if b.category_id in shown_categories
+            ],
+            "menu": [public_block(b) for b in by_kind["menu"]],
+            "footer": [public_block(b) for b in by_kind["footer"]],
+            "social": [public_block(b) for b in by_kind["social"]],
+            "trust": [public_block(b) for b in by_kind["trust"]],
         }
         return cached(request, body)
 
